@@ -63,6 +63,9 @@ folder and adds `LD_AUDIT=./fix.so`. Some games start in a folder inside their m
 reads from Steam's log after the first start; those get a copy in both. Turning it off deletes only
 the copies Zinad made. A `fix.so` you put there yourself is never replaced or deleted.
 
+## Credits
+- [yesyes0649](https://github.com/yesyes0649): for steamnetsock-patch
+
 ## Adding an option
 
 Add one entry to `OPTIONS` in `src/options.rs`.
