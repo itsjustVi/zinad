@@ -47,6 +47,16 @@ this repository and run `./install.sh`.
 - **Steam open, without that port**: Steam would overwrite the file when it closes, so the app
   asks to restart Steam first.
 
+## Play and ProtonDB
+
+**Play** saves your options first, then starts the game through Steam.
+
+The badge next to it is the game's rating on [ProtonDB](https://www.protondb.com). Press it to open the
+game's page and see which settings work best for other players. Games with a Linux version on the Steam
+store show as Native, like on the site. Zinad asks ProtonDB and the Steam store only about the game you
+are looking at, sends nothing but its public Steam number, and remembers the answer for three days.
+This needs `curl`.
+
 ## Changing the Proton version
 
 Lists the Proton builds installed on this PC and sets one per game, the same way Steam's own

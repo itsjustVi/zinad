@@ -17,6 +17,7 @@ pub struct Game {
     pub tool: Option<String>,
     pub cover: Option<PathBuf>,
     pub hero: Option<PathBuf>,
+    pub logo: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -79,6 +80,11 @@ impl Steam {
             let config = user_config(&root)?;
             Some(Steam { root, config, sandbox })
         })
+    }
+
+    /// Whether this is a test copy, where no game may be started.
+    pub fn is_copy(&self) -> bool {
+        self.sandbox
     }
 
     pub fn games(&self) -> Vec<Game> {
@@ -158,6 +164,7 @@ impl Steam {
                     tool,
                     cover: art_file(&art, &["library_600x900.jpg", "library_capsule.jpg"]),
                     hero: art_file(&art, &["library_hero.jpg"]),
+                    logo: art_file(&art, &["logo.png"]),
                 });
             }
         }

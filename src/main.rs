@@ -1,9 +1,12 @@
+mod backdrop;
 mod fix;
 mod launch;
 mod live;
 mod options;
+mod protondb;
 mod saves;
 mod steam;
+mod tiles;
 mod ui;
 mod vdf;
 
@@ -13,15 +16,16 @@ use gtk::{gdk, glib};
 pub const ID: &str = "io.github.zinad.Zinad";
 
 const DARK: &str = ":root {
-  --window-bg-color: #121518; --view-bg-color: #121518; --headerbar-bg-color: #121518;
-  --sidebar-bg-color: #181c20; --sidebar-backdrop-color: #181c20; --card-bg-color: #20252b;
-  --dialog-bg-color: #181c20; --popover-bg-color: #282e35;
-  --accent-bg-color: #ff6a26; --accent-fg-color: #1d0b02; --accent-color: #ff9152;
+  --window-bg-color: #0b0c0e; --view-bg-color: #0b0c0e; --headerbar-bg-color: #0b0c0e; --window-fg-color: #f5f5f7;
+  --sidebar-bg-color: rgba(11,12,14,.55); --sidebar-backdrop-color: rgba(11,12,14,.55); --sidebar-border-color: transparent;
+  --glass: rgba(255,255,255,.07); --glass-up: rgba(255,255,255,.13); --veil: rgba(11,12,14,.5);
+  --card-bg-color: #1c1d21; --dialog-bg-color: #131417; --popover-bg-color: #1f2025;
 }";
 const LIGHT: &str = ":root {
-  --window-bg-color: #eceef1; --view-bg-color: #eceef1; --headerbar-bg-color: #eceef1;
-  --sidebar-bg-color: #e0e4e8; --sidebar-backdrop-color: #e0e4e8; --card-bg-color: #ffffff;
-  --accent-bg-color: #c43c00; --accent-fg-color: #ffffff; --accent-color: #ad3500;
+  --window-bg-color: #f7f7f9; --view-bg-color: #f7f7f9; --headerbar-bg-color: #f7f7f9; --window-fg-color: #141518;
+  --sidebar-bg-color: rgba(255,255,255,.5); --sidebar-backdrop-color: rgba(255,255,255,.5); --sidebar-border-color: transparent;
+  --glass: rgba(255,255,255,.55); --glass-up: rgba(255,255,255,.85); --veil: rgba(255,255,255,.7);
+  --card-bg-color: #ffffff; --dialog-bg-color: #f1f1f4;
 }";
 
 fn load_css() {

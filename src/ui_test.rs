@@ -26,8 +26,13 @@ fn shot(app: &App, name: &str) {
         child.allocate(width, height, -1, None);
         spin(60);
     }
+    // The server may have put its own window size back in the meantime.
+    child.queue_resize();
+    child.measure(gtk::Orientation::Horizontal, -1);
+    child.measure(gtk::Orientation::Vertical, width);
+    child.allocate(width, height, -1, None);
     let snap = gtk::Snapshot::new();
-    let bg = if adw::StyleManager::default().is_dark() { "#121518" } else { "#eceef1" };
+    let bg = if adw::StyleManager::default().is_dark() { "#0b0c0e" } else { "#f7f7f9" };
     let area = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
     snap.append_color(&bg.parse().unwrap(), &area);
     app.window.snapshot_child(&child, &snap);
@@ -99,6 +104,24 @@ fn walkthrough() {
     spin(400);
     assert_eq!(stored(&app), before);
 
+    // Play waits until the last change is stored, then starts the game once.
+    let id = app.games.borrow()[app.sel.get()].id;
+    let i = row(&app, "PROTON_LOG");
+    ui.rows[i].switch.set_active(true);
+    ui.play.emit_clicked();
+    assert!(app.started.borrow().is_empty());
+    spin(500);
+    assert_eq!(*app.started.borrow(), [id]);
+    assert!(stored(&app).contains("PROTON_LOG=1"), "{}", stored(&app));
+    assert!(!ui.play.is_sensitive());
+    ui.rows[i].switch.set_active(false);
+    spin(400);
+    assert_eq!(stored(&app), before);
+
+    // The rating comes from the last answer of ProtonDB.
+    assert_eq!(ui.rating_text.text(), "Platinum · ProtonDB");
+    assert!(ui.gem.has_css_class("platinum") && ui.rating.tooltip_text().unwrap().contains("1163"));
+
     // Editing by hand moves the switches, but only once confirmed.
     let type_in = |s: &str| {
         ui.edit.emit_clicked();
@@ -127,6 +150,7 @@ fn walkthrough() {
 
     // The missing %command% is spotted and repaired.
     pick_game(&app, "Cuphead");
+    assert_eq!(ui.rating_text.text(), "ProtonDB");
     app.edited("gamemoderun".into(), 0);
     spin(300);
     assert!(ui.fix.is_visible());
@@ -141,11 +165,14 @@ fn walkthrough() {
 
     // Native games only get options that apply to them.
     pick_game(&app, "Project Zomboid");
+    assert_eq!(ui.rating_text.text(), "Native · ProtonDB");
     assert!(app.filter.get() == Filter::Popular && !visible(&app).is_empty());
     ui.chips[2].1.set_active(true);
     spin(50);
     let v = visible(&app);
     assert!(v.iter().any(|c| c.starts_with("SDL_")) && !v.iter().any(|c| c.starts_with("PROTON_")));
+    // Let the colours finish changing.
+    spin(900);
     shot(&app, "3-en-native-all");
 
     // Search, in both languages at once.
@@ -204,6 +231,17 @@ fn light_and_narrow() {
     app.show_rows();
     shot(&app, "7-light");
     SIZE.set((420, 860));
+    // Breakpoints are not applied offscreen.
+    app.split.set_collapsed(true);
+    app.split.add_css_class("narrow");
+    for f in [Filter::Popular, Filter::All] {
+        app.filter.set(f);
+        app.show_rows();
+        let min = app.ui().page.measure(gtk::Orientation::Horizontal, -1).0;
+        assert!(min <= 360, "{f:?}: {min} is too wide");
+    }
+    app.filter.set(Filter::Popular);
+    app.show_rows();
     app.split.set_show_content(true);
     spin(500);
     shot(&app, "8-narrow");
@@ -448,7 +486,7 @@ fn copy_options() {
             spin(60);
         }
         let snap = gtk::Snapshot::new();
-        snap.append_color(&"#181c20".parse().unwrap(), &gtk::graphene::Rect::new(0.0, 0.0, 480.0, 860.0));
+        snap.append_color(&"#131417".parse().unwrap(), &gtk::graphene::Rect::new(0.0, 0.0, 480.0, 860.0));
         window.snapshot_child(&child, &snap);
         let r = gtk::gsk::CairoRenderer::new();
         r.realize(gdk::Surface::NONE).unwrap();

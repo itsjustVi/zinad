@@ -33,6 +33,11 @@ mkdir -p "$apps/common/Hades/x64Vk"
 echo "[2026-01-01 00:00:00] chdir \"$apps/common/Hades/x64Vk/\"" > "$box/steam/logs/console-linux.txt"
 echo "stand-in" > "$box/data/zinad/fix.so"
 ln -s "$real/appcache" "$real/compatibilitytools.d" "$box/steam/"
+# Ratings as Zinad remembers them; tests never ask the site.
+mkdir -p "$box/cache/zinad/ratings"
+echo '{"tier":"gold","total":768}' > "$box/cache/zinad/ratings/1145360.json"
+echo '{"tier":"native","total":306}' > "$box/cache/zinad/ratings/108600.json"
+echo '{"tier":"platinum","total":1163}' > "$box/cache/zinad/ratings/632360.json"
 for id in 1145360 632360; do
   pfx="$apps/compatdata/$id/pfx"
   mkdir -p "$pfx/drive_c/users/steamuser/Saved Games"
@@ -42,6 +47,6 @@ for id in 1145360 632360; do
 done
 sleep 0.5
 [ -z "${2:-}" ] || export ZINAD_SHOTS="$2"
-ZINAD_STEAM_ROOT="$box/steam" XDG_CONFIG_HOME="$box/config" XDG_DATA_HOME="$box/data" GSK_RENDERER=cairo \
+ZINAD_STEAM_ROOT="$box/steam" XDG_CONFIG_HOME="$box/config" XDG_DATA_HOME="$box/data" XDG_CACHE_HOME="$box/cache" GSK_RENDERER=cairo \
 GDK_BACKEND=broadway BROADWAY_DISPLAY=":$display" GSETTINGS_BACKEND=memory \
   timeout 60 cargo test --quiet "$1" -- --ignored --nocapture --test-threads=1
