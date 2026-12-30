@@ -1,5 +1,9 @@
 # Zinad
 
+> [!WARNING]
+> **Zinad is very, very new.** Call it alpha, beta, whatever: expect a lot of problems.
+> If something breaks, please [open an issue](https://github.com/itsjustVi/zinad/issues).
+
 Zinad (زناد) is Arabic for *trigger*.
 
 Switch Steam launch options on and off for each installed game, in English and Arabic.
