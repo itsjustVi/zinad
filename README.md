@@ -4,10 +4,25 @@
 > **Zinad is very, very new.** Call it alpha, beta, whatever: expect a lot of problems.
 > If something breaks, please [open an issue](https://github.com/itsjustVi/zinad/issues).
 
-Zinad (زناد) is Arabic for *trigger*.
+Just a stupid app for lazy people who don't want to write Steam launch options.
 
-Switch Steam launch options on and off for each installed game, in English and Arabic.
-Works with Proton games and native Linux games.
+Pick a game, flip a switch, done. Works with Proton games and native Linux games, in English and
+Arabic. Zinad (زناد) is Arabic for *trigger*.
+
+## Fast
+
+Made in Rust.
+
+| | |
+|---|---|
+| Opens in | about 0.26 seconds |
+| Closes in | about 0.04 seconds |
+| Memory while open | about 118 MB |
+| App size | 1.8 MB |
+
+Measured with version 0.1.1 on an i7-14700F and an RTX 5070, with 38 games and tools installed. The
+first start after a reboot is slower. Some system monitors show about 213 MB, because they also count
+libraries shared with other apps.
 
 ## Install
 
