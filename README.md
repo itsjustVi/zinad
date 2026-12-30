@@ -44,6 +44,10 @@ Linux games, and Undo puts everything back.
 
 ## Fix.so
 
+> [!CAUTION]
+> **Don't use it if you don't know what it is.**
+> **Don't use it in any game with anti-cheat.**
+
 One switch, for Linux and Proton games. It copies `~/.local/share/zinad/fix.so` into the game's
 folder and adds `LD_AUDIT=./fix.so`. Some games start in a folder inside their main one, which Zinad
 reads from Steam's log after the first start; those get a copy in both. Turning it off deletes only
