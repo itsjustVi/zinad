@@ -49,9 +49,6 @@ folder and adds `LD_AUDIT=./fix.so`. Some games start in a folder inside their m
 reads from Steam's log after the first start; those get a copy in both. Turning it off deletes only
 the copies Zinad made. A `fix.so` you put there yourself is never replaced or deleted.
 
-To update it, replace `data/fix.so` and run `./install.sh`. Games get the new one the next time
-their options are saved.
-
 ## Adding an option
 
 Add one entry to `OPTIONS` in `src/options.rs`.
