@@ -15,13 +15,13 @@ Made in Rust.
 
 | | |
 |---|---|
-| Opens in | about 0.26 seconds |
+| Opens in | about 0.24 seconds |
 | Closes in | about 0.04 seconds |
-| Memory while open | about 118 MB |
-| App size | 1.8 MB |
+| Memory while open | about 124 MB |
+| App size | 2 MB |
 
-Measured with version 0.1.1 on an i7-14700F and an RTX 5070, with 38 games and tools installed. The
-first start after a reboot is slower. Some system monitors show about 213 MB, because they also count
+Measured with version 0.2.0 (closing: 0.1.1) on an i7-14700F and an RTX 5070, with 38 games and tools installed. The
+first start after a reboot is slower. Some system monitors show about 217 MB, because they also count
 libraries shared with other apps.
 
 ## Install
