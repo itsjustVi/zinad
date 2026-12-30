@@ -1,0 +1,61 @@
+/* Zinad: gunmetal, with ember only where something is live. */
+@define-color spark_top #ffb14a;
+@define-color spark_end #ff4a12;
+
+window { font-family: "Adwaita Sans", "Noto Sans Arabic UI", "Noto Sans Arabic", "Noto Kufi Arabic", sans-serif; }
+
+.cmd, .cmdline {
+  font-family: "JetBrains Mono", "Adwaita Mono", "Noto Sans Mono", monospace;
+}
+
+.brand { font-family: "Adwaita Sans", "Noto Kufi Arabic", sans-serif; font-weight: 900; font-size: 1.2em; }
+
+/* Sidebar */
+.game { padding: 6px 8px; border-radius: 9px; }
+.game .cover { border-radius: 5px; background: alpha(currentColor, .08); }
+.game .name { font-weight: 600; }
+.game:selected { background: alpha(var(--accent-bg-color), .15); box-shadow: inset 3px 0 @spark_end; }
+.game:selected:dir(rtl) { box-shadow: inset -3px 0 @spark_end; }
+.status { padding: 10px 16px; font-size: .86em; }
+.status .dot { min-width: 8px; min-height: 8px; border-radius: 99px; background: alpha(currentColor, .4); }
+.status .dot.live { background: @success_color; }
+.status .dot.busy { background: @warning_color; }
+
+/* Game header */
+.hero { border-radius: 14px; background: var(--card-bg-color); }
+.hero .shade { background: linear-gradient(to top, rgba(13,15,18,.94), rgba(13,15,18,.45) 55%, rgba(13,15,18,.05)); }
+.hero .title { font-size: 2em; font-weight: 900; color: white; }
+.badge { font-size: .8em; font-weight: 700; padding: 3px 9px; border-radius: 6px; background: rgba(255,255,255,.18); color: white; }
+.badge.strong { background: linear-gradient(to bottom, @spark_top, #ff6a26); color: #1d0b02; }
+
+/* Cards: a thin lit edge on top, like machined steel */
+.panel, .opts { background: var(--card-bg-color); box-shadow: inset 0 1px alpha(white, .07), 0 1px 2px alpha(black, .18); }
+.panel { border-radius: 12px; padding: 12px 14px; }
+.cmdline { font-size: .98em; }
+.fix { background: alpha(@warning_color, .16); border-radius: 9px; padding: 8px 12px; }
+
+/* Filters */
+.chip { border-radius: 8px; padding: 4px 13px; min-height: 24px; font-weight: 500; background: var(--card-bg-color); }
+.chip:checked { background: linear-gradient(to bottom, @spark_top, #ff6a26); color: #1d0b02; font-weight: 700; }
+
+/* Options */
+.section { font-weight: 800; font-size: 1.05em; }
+.opts { border-radius: 12px; }
+.opts > row { padding: 12px 16px; border-radius: 0; border-bottom: 1px solid alpha(currentColor, .07); }
+.opts > row:last-child { border-bottom: none; }
+.opts .cmd { font-weight: 600; font-size: .96em; }
+.opts > row.on { background: alpha(var(--accent-bg-color), .09); box-shadow: inset 3px 0 @spark_end; }
+.opts > row.on:dir(rtl) { box-shadow: inset -3px 0 @spark_end; }
+.opts > row.on .cmd { color: var(--accent-color); }
+.opts .about, .panel .about { opacity: .78; }
+.tag { font-size: .74em; font-weight: 700; padding: 1px 7px; border-radius: 5px; background: alpha(currentColor, .12); }
+.note { font-size: .88em; color: @warning_color; }
+
+/* Pulling the trigger: a switch strikes a spark across its row */
+switch:checked { background: linear-gradient(to bottom, #ff6a26, @spark_end); }
+switch:checked > slider { background: white; }
+@keyframes spark {
+  from { background: alpha(@spark_top, .60); }
+  to { background: alpha(var(--accent-bg-color), .09); }
+}
+.opts > row.fired { animation: spark 420ms ease-out; }

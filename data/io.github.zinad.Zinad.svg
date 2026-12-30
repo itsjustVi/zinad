@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#232830"/><stop offset="1" stop-color="#0b0d10"/></linearGradient>
+    <linearGradient id="fire" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffc562"/><stop offset=".55" stop-color="#ff8a2b"/><stop offset="1" stop-color="#ff5412"/></linearGradient>
+    <linearGradient id="slide" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset=".45" stop-color="#d5dbe2"/><stop offset="1" stop-color="#98a3b0"/></linearGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#76818f"/><stop offset="1" stop-color="#424b56"/></linearGradient>
+    <linearGradient id="trig" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb347"/><stop offset="1" stop-color="#ff4a12"/></linearGradient>
+    <clipPath id="tile"><rect x="8" y="8" width="112" height="112" rx="27"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect x="8" y="8" width="112" height="112" fill="url(#bg)"/>
+    <path d="M0 88L128 34V0H0Z" fill="url(#fire)"/>
+    <g transform="translate(5.500 5) rotate(10 64 64) scale(.89) translate(-1 0)"><path d="M17 41L21 36H104Q109 36 110 41L112 57H17ZM23 36V32.500H28L29.500 36ZM98 36L99.500 31.500H106V36ZM22 57H112Q117 57 119 61Q118 65 112 66Q110 69 111 73L118 101Q119 106 114 106H95Q91 106 90 102L85 83Q84 80 81 80H64Q53 80 52 70V67H24Q22 67 22 65Z" fill="#12151a" stroke="#12151a" stroke-width="7" stroke-linejoin="round"/><path d="M22 57H112Q117 57 119 61Q118 65 112 66Q110 69 111 73L118 101Q119 106 114 106H95Q91 106 90 102L85 83Q84 80 81 80H64Q53 80 52 70V67H24Q22 67 22 65Z" fill="url(#frame)"/><path d="M58 67Q58 74 65 74H82L79 67Z" fill="#0f1215"/><path d="M67 66H73.500Q76 72 69 78.500Q66 78 66 76Q71 71 67 66Z" fill="url(#trig)"/><path d="M23 36V32.500H28L29.500 36ZM98 36L99.500 31.500H106V36Z" fill="#5b6572"/><path d="M17 41L21 36H104Q109 36 110 41L112 57H17Z" fill="url(#slide)"/><path d="M17 53H111.500L112 57H17Z" fill="#6f7a87"/><path d="M90 40H93.500L92 51H88.500ZM96.500 40H100L98.500 51H95ZM103 40H106.500L105 51H101.500Z" fill="#39414b"/><path d="M50 39H69L67 46H50Z" fill="#4a535f"/><path d="M50 39H69L68.500 41H50Z" fill="#2b323a"/><path d="M93 74L108 73L114 99H99Z" fill="#2a3038"/><path d="M95.500 80L109.500 79M97 86L111 85M98.500 92L112.500 91" stroke="#59636f" stroke-width="2"/><path d="M27 60.500H46M27 63.500H46" stroke="#333b45" stroke-width="1.500"/><circle cx="84" cy="62" r="2" fill="#2a3038"/></g>
+  </g>
+  <rect x="9" y="9" width="110" height="110" rx="26" fill="none" stroke="#ffffff" stroke-opacity=".12" stroke-width="2"/>
+</svg>

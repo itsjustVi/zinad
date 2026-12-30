@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Zinad
+Name[ar]=زناد
+Comment=Switch Steam launch options on and off
+Comment[ar]=تشغيل وإيقاف خيارات تشغيل ألعاب Steam
+Exec=zinad
+Icon=io.github.zinad.Zinad
+Categories=Game;
+Keywords=steam;proton;launch;options;mangohud;gamemode;زناد;ستيم;ألعاب;
+StartupWMClass=io.github.zinad.Zinad

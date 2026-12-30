@@ -1,0 +1,1752 @@
+use crate::launch::Line;
+use crate::options::{Cat, Gpu, Kind, OPTIONS, Opt, Plat, fold};
+use crate::saves;
+use crate::steam::{Changes, Game, Saved, Steam, StopError, is_native_tool, playing, tool_title};
+use adw::prelude::*;
+use gtk::{Align, gdk, gio, glib};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lang {
+    En,
+    Ar,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Filter {
+    Popular,
+    On,
+    All,
+    Cat(Cat),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Status {
+    Live,
+    Closed,
+    Busy,
+}
+
+struct Row {
+    opt: &'static Opt,
+    hay: String,
+    row: gtk::ListBoxRow,
+    switch: gtk::Switch,
+    cmd: gtk::Label,
+    note: gtk::Label,
+    drop: Option<(gtk::DropDown, gtk::StringList)>,
+    /// Values behind the drop-down entries.
+    vals: RefCell<Vec<String>>,
+}
+
+struct Section {
+    cat: Cat,
+    root: gtk::Box,
+}
+
+/// One game's options before and after copying.
+#[derive(Clone)]
+struct Copied {
+    id: u32,
+    old: String,
+    new: String,
+}
+
+/// The window that copies options to other games.
+struct CopyDialog {
+    dialog: adw::Dialog,
+    /// Options that are on, with their value.
+    picks: Vec<(&'static Opt, String, gtk::CheckButton)>,
+    /// Index into the game list.
+    games: Vec<(usize, adw::ActionRow, gtk::CheckButton)>,
+    search: gtk::SearchEntry,
+    all: gtk::Button,
+    go: gtk::Button,
+}
+
+/// Widgets that are rebuilt when the language changes.
+struct Ui {
+    games: gtk::ListBox,
+    game_info: Vec<gtk::Label>,
+    game_names: Vec<String>,
+    dot: gtk::Box,
+    status: gtk::Label,
+    banner: adw::Banner,
+    toasts: adw::ToastOverlay,
+    hero: gtk::Picture,
+    title: gtk::Label,
+    badge: gtk::Label,
+    badge_tool: gtk::Label,
+    proton: gtk::Box,
+    proton_drop: gtk::DropDown,
+    proton_model: gtk::StringList,
+    proton_about: gtk::Label,
+    proton_restore: gtk::Button,
+    proton_clear: gtk::Button,
+    line: gtk::Label,
+    entry: gtk::Entry,
+    edit: gtk::Button,
+    copy_to: gtk::Button,
+    saved: gtk::Label,
+    fix: gtk::Box,
+    search: gtk::SearchEntry,
+    chips: Vec<(Filter, gtk::ToggleButton)>,
+    rows: Vec<Row>,
+    sections: Vec<Section>,
+    empty: adw::StatusPage,
+    scroll: gtk::ScrolledWindow,
+}
+
+pub struct App {
+    window: adw::ApplicationWindow,
+    split: adw::NavigationSplitView,
+    steam: Steam,
+    games: RefCell<Vec<Game>>,
+    sel: Cell<usize>,
+    lang: Cell<Lang>,
+    filter: Cell<Filter>,
+    status: Cell<Status>,
+    covers: RefCell<HashMap<u32, gdk::Texture>>,
+    missing: Vec<&'static str>,
+    gpu: Option<Gpu>,
+    scripts: RefCell<HashMap<String, Option<String>>>,
+    /// Internal names of the installed Proton builds.
+    tools: Vec<String>,
+    /// The selected game, if it loads a fix.so that isn't there.
+    no_fix: Cell<Option<u32>>,
+    /// The last copy to other games, until it is saved.
+    copied: RefCell<Vec<Copied>>,
+    /// Edits not yet stored by Steam.
+    pending: RefCell<Changes>,
+    timer: RefCell<Option<glib::SourceId>>,
+    saving: Cell<bool>,
+    /// Set while widgets are updated from code, so their signals are ignored.
+    quiet: Cell<bool>,
+    leaving: Cell<bool>,
+    ui: RefCell<Option<Rc<Ui>>>,
+}
+
+fn background<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(T) + 'static,
+) {
+    glib::spawn_future_local(async move {
+        if let Ok(v) = gio::spawn_blocking(work).await {
+            done(v);
+        }
+    });
+}
+
+fn load_image(path: PathBuf, w: u32, h: u32) -> Option<gdk::Texture> {
+    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let img = if img.width() > w { img.thumbnail(w, h) } else { img }.into_rgba8();
+    let (w, h) = img.dimensions();
+    let bytes = glib::Bytes::from_owned(img.into_raw());
+    let fmt = gdk::MemoryFormat::R8g8b8a8;
+    Some(gdk::MemoryTexture::new(w as i32, h as i32, fmt, &bytes, w as usize * 4).upcast())
+}
+
+fn installed(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
+}
+
+fn detect_gpu() -> Option<Gpu> {
+    let ids: Vec<String> = std::fs::read_dir("/sys/class/drm")
+        .ok()?
+        .flatten()
+        .filter_map(|e| std::fs::read_to_string(e.path().join("device/vendor")).ok())
+        .collect();
+    let has = |v: &str| ids.iter().any(|i| i.trim() == v);
+    if has("0x10de") {
+        Some(Gpu::Nvidia)
+    } else if has("0x1002") {
+        Some(Gpu::Amd)
+    } else {
+        None
+    }
+}
+
+fn lang_file() -> PathBuf {
+    glib::user_config_dir().join("zinad/language")
+}
+
+pub fn saved_lang() -> Lang {
+    let saved = std::fs::read_to_string(lang_file()).unwrap_or_default();
+    match saved.trim() {
+        "ar" => Lang::Ar,
+        "en" => Lang::En,
+        _ if glib::language_names().first().is_some_and(|l| l.starts_with("ar")) => Lang::Ar,
+        _ => Lang::En,
+    }
+}
+
+/// Short drop-down text for values that are unreadable as typed.
+fn value_label(kind: &Kind, v: &str) -> String {
+    match kind {
+        Kind::Env("WINE_CPU_TOPOLOGY", _) => v.split(':').next().unwrap_or(v).to_owned(),
+        Kind::Env("__GL_SHADER_DISK_CACHE_SIZE", _) => match v.parse::<u64>() {
+            Ok(n) => format!("{} GB", n / 1_000_000_000),
+            Err(_) => v.to_owned(),
+        },
+        _ => v.to_owned(),
+    }
+}
+
+/// The value to offer first: the most sensible one, not simply the smallest.
+fn default_value(vals: &[String]) -> usize {
+    vals.iter().position(|v| v == "60" || v == "1920x1080").unwrap_or(0)
+}
+
+/// What a Proton build is good for, in plain words.
+fn tool_about(tool: &str) -> (&'static str, &'static str) {
+    let t = tool.to_lowercase();
+    if t.contains("ge-proton") || t.contains("proton-ge") {
+        ("Made by the community. Adds video fixes, Wayland, and newer DLSS and FSR.",
+         "من صنع المجتمع. يضيف إصلاحات للفيديو ودعم Wayland وإصدارات أحدث من DLSS و FSR.")
+    } else if t.contains("cachyos") {
+        ("Like GE, tuned for speed by the CachyOS team.",
+         "يشبه GE، مع تحسينات للسرعة من فريق CachyOS.")
+    } else if t.contains("wineland") {
+        ("A community build focused on Wayland.", "إصدار من المجتمع يركز على Wayland.")
+    } else if t == "proton_experimental" {
+        ("Valve's newest fixes. A good first choice.", "أحدث إصلاحات Valve. خيار أول جيد.")
+    } else if t == "proton_hotfix" {
+        ("Valve's quick fixes for newly broken games.", "إصلاحات سريعة من Valve للألعاب التي تعطلت حديثًا.")
+    } else if t.starts_with("proton_") {
+        ("Valve's stable version.", "إصدار ثابت من Valve.")
+    } else {
+        ("A custom version installed on this PC.", "إصدار مخصص مثبت على جهازك.")
+    }
+}
+
+fn no_hyphens() -> gtk::pango::AttrList {
+    let list = gtk::pango::AttrList::new();
+    list.insert(gtk::pango::AttrInt::new_insert_hyphens(false));
+    list
+}
+
+fn label(text: &str, classes: &[&str]) -> gtk::Label {
+    gtk::Label::builder().label(text).xalign(0.0).css_classes(classes.to_vec()).build()
+}
+
+impl App {
+    pub fn start(gtk_app: &adw::Application, steam: Steam, lang: Lang) -> Rc<App> {
+        let split = adw::NavigationSplitView::builder()
+            .min_sidebar_width(250.0)
+            .max_sidebar_width(320.0)
+            .sidebar_width_fraction(0.3)
+            .build();
+        let window = adw::ApplicationWindow::builder()
+            .application(gtk_app)
+            .title("Zinad")
+            .default_width(1120)
+            .default_height(780)
+            .width_request(360)
+            .height_request(400)
+            .content(&split)
+            .build();
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            720.0,
+            adw::LengthUnit::Sp,
+        ));
+        narrow.add_setter(&split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow);
+
+        let mut missing: Vec<&str> = OPTIONS.iter().filter_map(|o| o.needs).collect();
+        missing.sort();
+        missing.dedup();
+        missing.retain(|b| !installed(b));
+
+        let app = Rc::new(App {
+            window,
+            split,
+            games: RefCell::new(steam.games()),
+            tools: steam.tools(),
+            steam,
+            sel: Cell::new(0),
+            lang: Cell::new(lang),
+            filter: Cell::new(Filter::Popular),
+            status: Cell::new(Status::Closed),
+            covers: Default::default(),
+            missing,
+            gpu: detect_gpu(),
+            scripts: Default::default(),
+            no_fix: Default::default(),
+            copied: Default::default(),
+            pending: Default::default(),
+            timer: Default::default(),
+            saving: Cell::new(false),
+            quiet: Cell::new(false),
+            leaving: Cell::new(false),
+            ui: RefCell::new(None),
+        });
+        app.build();
+
+        app.window.connect_close_request({
+            let app = app.clone();
+            move |_| app.closing()
+        });
+        // Pick up edits made in Steam while we were in the background.
+        app.window.connect_is_active_notify({
+            let app = app.clone();
+            move |w| {
+                if w.is_active() {
+                    app.sync();
+                }
+            }
+        });
+        let find = gio::SimpleAction::new("find", None);
+        find.connect_activate({
+            let app = app.clone();
+            move |_, _| {
+                app.ui().search.grab_focus();
+            }
+        });
+        app.window.add_action(&find);
+        gtk_app.set_accels_for_action("win.find", &["<Control>f"]);
+        gtk_app.set_accels_for_action("window.close", &["<Control>q", "<Control>w"]);
+        app.window.present();
+        app.sync();
+        app.load_covers();
+        app
+    }
+
+    fn ui(&self) -> Rc<Ui> {
+        self.ui.borrow().clone().expect("built in start()")
+    }
+
+    fn t<'a>(&self, en: &'a str, ar: &'a str) -> &'a str {
+        if self.lang.get() == Lang::Ar { ar } else { en }
+    }
+
+    // ── Building ─────────────────────────────────────────────────────────
+
+    fn build(self: &Rc<Self>) {
+        let rtl = self.lang.get() == Lang::Ar;
+        gtk::Widget::set_default_direction(if rtl { gtk::TextDirection::Rtl } else { gtk::TextDirection::Ltr });
+
+        // Sidebar
+        let head = adw::HeaderBar::new();
+        let name = self.t("Zinad", "زناد");
+        self.window.set_title(Some(name));
+        let mark = gtk::Image::builder().icon_name(crate::ID).pixel_size(26).build();
+        let brand = gtk::Box::builder().spacing(8).build();
+        brand.append(&mark);
+        brand.append(&label(name, &["brand"]));
+        head.set_title_widget(Some(&brand));
+        let lang = gtk::Button::builder()
+            .label(self.t("العربية", "English"))
+            .tooltip_text(self.t("Switch to Arabic", "التبديل إلى الإنجليزية"))
+            .build();
+        lang.connect_clicked({
+            let app = self.clone();
+            move |_| app.switch_language()
+        });
+        head.pack_end(&lang);
+
+        let game_search = gtk::SearchEntry::builder()
+            .placeholder_text(self.t("Search games", "ابحث عن لعبة"))
+            .margin_start(12).margin_end(12).margin_top(4).margin_bottom(8)
+            .build();
+        let games = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+        games.set_placeholder(Some(&label(self.t("No games found", "لا توجد ألعاب"), &["dim-label"])));
+        let mut game_info = Vec::new();
+        let mut game_names = Vec::new();
+        for g in self.games.borrow().iter() {
+            let cover = gtk::Picture::builder()
+                .content_fit(gtk::ContentFit::Cover)
+                .width_request(34).height_request(50)
+                .overflow(gtk::Overflow::Hidden)
+                .halign(Align::Start).valign(Align::Center)
+                .css_classes(["cover"])
+                .build();
+            cover.set_paintable(self.covers.borrow().get(&g.id));
+            let name = label(&g.name, &["name"]);
+            name.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let info = label("", &["dim-label", "caption"]);
+            let texts = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            texts.set_valign(Align::Center);
+            texts.append(&name);
+            texts.append(&info);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            line.append(&cover);
+            line.append(&texts);
+            let row = gtk::ListBoxRow::builder().child(&line).css_classes(["game"]).build();
+            games.append(&row);
+            game_info.push(info);
+            game_names.push(fold(&g.name));
+        }
+        let game_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&games).build();
+
+        let dot = gtk::Box::builder().css_classes(["dot"]).valign(Align::Center).build();
+        let status = label("", &[]);
+        status.set_wrap(true);
+        let status_bar = gtk::Box::builder().spacing(10).css_classes(["status"]).build();
+        status_bar.append(&dot);
+        status_bar.append(&status);
+
+        let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        side.append(&game_search);
+        side.append(&game_scroll);
+        let side_view = adw::ToolbarView::builder().content(&side).build();
+        side_view.add_top_bar(&head);
+        side_view.add_bottom_bar(&status_bar);
+
+        // Game header
+        let hero = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover).can_shrink(true).height_request(190).build();
+        let title = label("", &["title"]);
+        title.set_wrap(true);
+        let badge = label("", &["badge", "strong"]);
+        let badge_tool = label("", &["badge"]);
+        let badges = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        badges.append(&badge);
+        badges.append(&badge_tool);
+        let over = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical).spacing(8).valign(Align::End)
+            .margin_start(22).margin_end(22).margin_bottom(18)
+            .build();
+        over.append(&title);
+        over.append(&badges);
+        let hero_box = gtk::Overlay::builder()
+            .child(&hero).css_classes(["hero"]).overflow(gtk::Overflow::Hidden).build();
+        hero_box.add_overlay(&gtk::Box::builder().css_classes(["shade"]).build());
+        hero_box.add_overlay(&over);
+
+        // Proton version
+        let proton_model = gtk::StringList::new(&[]);
+        let proton_drop = gtk::DropDown::builder().model(&proton_model).valign(Align::Center).build();
+        proton_drop.set_direction(gtk::TextDirection::Ltr);
+        proton_drop.update_property(&[gtk::accessible::Property::Label(self.t("Proton version", "إصدار Proton"))]);
+        proton_drop.connect_selected_notify({
+            let app = self.clone();
+            move |_| {
+                if !app.quiet.get() {
+                    // The list is rebuilt below; let the drop-down finish first.
+                    let app = app.clone();
+                    glib::idle_add_local_once(move || app.proton_picked());
+                }
+            }
+        });
+        let proton_about = label("", &["about"]);
+        proton_about.set_wrap(true);
+        let proton_restore = gtk::Button::builder()
+            .label(self.t("Restore saves…", "استرجاع الحفظ…"))
+            .build();
+        proton_restore.connect_clicked({
+            let app = self.clone();
+            move |_| app.ask_restore()
+        });
+        let proton_clear = gtk::Button::builder().label(self.t("Clear old saves", "حذف الحفظ القديم")).build();
+        proton_clear.connect_clicked({
+            let app = self.clone();
+            move |_| app.ask_clear()
+        });
+        let proton_buttons = adw::WrapBox::builder().child_spacing(8).line_spacing(8).build();
+        proton_buttons.append(&proton_restore);
+        proton_buttons.append(&proton_clear);
+        let proton_texts = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).valign(Align::Center).build();
+        proton_texts.append(&label(self.t("Proton version", "إصدار Proton"), &["heading"]));
+        proton_texts.append(&proton_about);
+        let proton_top = gtk::Box::builder().spacing(14).build();
+        proton_top.append(&proton_texts);
+        proton_top.append(&proton_drop);
+        let proton = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["panel"]).build();
+        proton.append(&proton_top);
+        proton.append(&proton_buttons);
+
+        // Command line
+        let command = label("", &["cmdline"]);
+        command.set_direction(gtk::TextDirection::Ltr);
+        command.set_wrap(true);
+        command.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        command.set_attributes(Some(&no_hyphens()));
+        command.set_hexpand(true);
+        let entry = gtk::Entry::builder().hexpand(true).visible(false).css_classes(["cmd"]).build();
+        entry.set_direction(gtk::TextDirection::Ltr);
+        entry.update_property(&[gtk::accessible::Property::Label(self.t("Launch options", "خيارات التشغيل"))]);
+        entry.connect_activate({
+            let app = self.clone();
+            move |_| app.finish_edit(true)
+        });
+        let keys = gtk::EventControllerKey::new();
+        keys.connect_key_pressed({
+            let app = self.clone();
+            move |_, key, _, _| {
+                if key == gdk::Key::Escape {
+                    app.finish_edit(false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            }
+        });
+        entry.add_controller(keys);
+        let edit = gtk::Button::builder().css_classes(["flat"]).valign(Align::Center).build();
+        edit.connect_clicked({
+            let app = self.clone();
+            move |_| {
+                if app.ui().entry.get_visible() { app.finish_edit(true) } else { app.begin_edit() }
+            }
+        });
+        let copy = gtk::Button::builder()
+            .icon_name("edit-copy-symbolic").css_classes(["flat"]).valign(Align::Center)
+            .tooltip_text(self.t("Copy", "نسخ")).build();
+        copy.connect_clicked({
+            let app = self.clone();
+            move |b| {
+                b.clipboard().set_text(&app.current());
+                app.toast(app.t("Copied", "تم النسخ"));
+            }
+        });
+        let clear = gtk::Button::builder()
+            .icon_name("user-trash-symbolic").css_classes(["flat"]).valign(Align::Center)
+            .tooltip_text(self.t("Remove all options", "حذف كل الخيارات")).build();
+        clear.connect_clicked({
+            let app = self.clone();
+            move |_| app.clear()
+        });
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        line.append(&command);
+        line.append(&entry);
+        line.append(&edit);
+        line.append(&copy);
+        line.append(&clear);
+        let copy_to = gtk::Button::builder()
+            .label(self.t("Copy to other games…", "نسخ إلى ألعاب أخرى…")).halign(Align::Start).build();
+        copy_to.connect_clicked({
+            let app = self.clone();
+            move |_| {
+                app.ask_copy();
+            }
+        });
+        let caption = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let cap = label(self.t("Launch options", "خيارات التشغيل"), &["heading"]);
+        cap.set_hexpand(true);
+        let saved = label("", &["dim-label", "caption"]);
+        caption.append(&cap);
+        caption.append(&saved);
+        let fix = gtk::Box::builder().spacing(12).css_classes(["fix"]).build();
+        let fix_text = label(
+            self.t("%command% is missing, so these options do nothing.", "كلمة %command% ناقصة، لذلك هذه الخيارات لا تعمل."),
+            &[],
+        );
+        fix_text.set_wrap(true);
+        fix_text.set_hexpand(true);
+        let fix_button = gtk::Button::builder().label(self.t("Fix it", "إصلاح")).valign(Align::Center).build();
+        fix_button.connect_clicked({
+            let app = self.clone();
+            move |_| app.edited(Line::parse(&app.current()).to_string(), 0)
+        });
+        fix.append(&fix_text);
+        fix.append(&fix_button);
+        let panel = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["panel"]).build();
+        panel.append(&caption);
+        panel.append(&line);
+        panel.append(&fix);
+        panel.append(&copy_to);
+        // Filters
+        let wrap = adw::WrapBox::builder().child_spacing(8).line_spacing(8).build();
+        let mut chips: Vec<(Filter, gtk::ToggleButton)> = Vec::new();
+        let filters = [Filter::Popular, Filter::On, Filter::All].into_iter().chain(Cat::ALL.map(Filter::Cat));
+        for f in filters {
+            let chip = gtk::ToggleButton::builder()
+                .css_classes(["chip", "flat"]).active(f == self.filter.get()).build();
+            chip.set_group(chips.first().map(|c| &c.1));
+            chip.connect_toggled({
+                let app = self.clone();
+                move |b| {
+                    if b.is_active() && !app.quiet.get() {
+                        app.filter.set(f);
+                        app.quietly(|| app.ui().search.set_text(""));
+                        app.show_rows();
+                    }
+                }
+            });
+            wrap.append(&chip);
+            chips.push((f, chip));
+        }
+
+        // Options
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 22);
+        let mut rows = Vec::new();
+        let mut sections = Vec::new();
+        for cat in Cat::ALL {
+            let (en, ar) = cat.name();
+            let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            root.append(&label(self.t(en, ar), &["section"]));
+            let group = gtk::ListBox::builder()
+                .selection_mode(gtk::SelectionMode::None).css_classes(["opts"])
+                .overflow(gtk::Overflow::Hidden).build();
+            for opt in OPTIONS.iter().filter(|o| o.cat == cat) {
+                let row = self.build_row(opt, rows.len());
+                group.append(&row.row);
+                rows.push(row);
+            }
+            // A click anywhere on the row flips its switch.
+            group.connect_row_activated({
+                let app = self.clone();
+                move |_, r| {
+                    if let Some(row) = app.ui().rows.iter().find(|x| x.row == *r)
+                        && row.switch.is_sensitive()
+                    {
+                        row.switch.set_active(!row.switch.is_active());
+                    }
+                }
+            });
+            root.append(&group);
+            list.append(&root);
+            sections.push(Section { cat, root });
+        }
+        let empty = adw::StatusPage::builder().vexpand(true).visible(false).build();
+
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical).spacing(16)
+            .margin_start(20).margin_end(20).margin_top(6).margin_bottom(28)
+            .build();
+        body.append(&hero_box);
+        body.append(&proton);
+        body.append(&panel);
+        body.append(&wrap);
+        body.append(&list);
+        body.append(&empty);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never).vexpand(true)
+            .child(&adw::Clamp::builder().maximum_size(880).child(&body).build())
+            .build();
+
+        let search = gtk::SearchEntry::builder()
+            .placeholder_text(self.t("Search all options: fps, hdr, stutter…", "ابحث في كل الخيارات: فريمات، تقطيع، hdr…"))
+            .hexpand(true).build();
+        search.set_search_delay(60);
+        search.connect_search_changed({
+            let app = self.clone();
+            move |_| {
+                if !app.quiet.get() {
+                    app.show_rows();
+                }
+            }
+        });
+        let content_head = adw::HeaderBar::builder()
+            .title_widget(&adw::Clamp::builder().maximum_size(520).child(&search).hexpand(true).build())
+            .build();
+        let banner = adw::Banner::builder()
+            .title(self.t(
+                "Steam is open, so changes can't be saved yet.",
+                "برنامج Steam مفتوح، لذلك لا يمكن حفظ التغييرات الآن.",
+            ))
+            .button_label(self.t("Restart Steam and save", "إعادة تشغيل Steam والحفظ"))
+            .build();
+        banner.connect_button_clicked({
+            let app = self.clone();
+            move |_| app.ask_restart(false)
+        });
+        let content_view = adw::ToolbarView::builder().content(&scroll).build();
+        content_view.add_top_bar(&content_head);
+        content_view.add_top_bar(&banner);
+        let toasts = adw::ToastOverlay::new();
+        toasts.set_child(Some(&content_view));
+
+        *self.ui.borrow_mut() = Some(Rc::new(Ui {
+            games: games.clone(), game_info, game_names, dot, status, banner, toasts: toasts.clone(),
+            hero, title, badge, badge_tool, proton, proton_drop, proton_model, proton_about,
+            proton_restore, proton_clear, line: command, entry, edit, copy_to, saved, fix, search, chips, rows,
+            sections, empty, scroll,
+        }));
+
+        self.split.set_sidebar(Some(&adw::NavigationPage::new(&side_view, name)));
+        self.split.set_content(Some(&adw::NavigationPage::new(&toasts, self.t("Options", "الخيارات"))));
+
+        games.select_row(games.row_at_index(self.sel.get() as i32).as_ref());
+        games.connect_row_selected({
+            let app = self.clone();
+            move |_, r| {
+                if let Some(r) = r {
+                    app.select(r.index() as usize);
+                }
+            }
+        });
+        games.connect_row_activated({
+            let app = self.clone();
+            move |_, _| app.split.set_show_content(true)
+        });
+        game_search.connect_search_changed({
+            let app = self.clone();
+            move |e| {
+                let q = fold(e.text().trim());
+                let ui = app.ui();
+                for (i, name) in ui.game_names.iter().enumerate() {
+                    if let Some(r) = ui.games.row_at_index(i as i32) {
+                        r.set_visible(name.contains(&q));
+                    }
+                }
+            }
+        });
+        self.show_status(self.status.get());
+        self.select(self.sel.get());
+    }
+
+    fn build_row(self: &Rc<Self>, opt: &'static Opt, index: usize) -> Row {
+        let vals: Vec<String> = opt.kind.choices().iter().map(|v| v.to_string()).collect();
+        let cmd = label(&opt.kind.show(&vals[0]), &["cmd"]);
+        cmd.set_wrap(true);
+        cmd.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        // A hyphen added at a line break would look like part of the command.
+        cmd.set_attributes(Some(&no_hyphens()));
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        top.append(&cmd);
+        if let Some(gpu) = opt.gpu {
+            let tag = label(if gpu == Gpu::Nvidia { "NVIDIA" } else { "AMD / Mesa" }, &["tag"]);
+            tag.set_valign(Align::Center);
+            top.append(&tag);
+        }
+        let about = label(self.t(opt.en, opt.ar), &["about"]);
+        about.set_wrap(true);
+        let note = label("", &["note"]);
+        note.set_wrap(true);
+        let texts = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).valign(Align::Center).build();
+        texts.append(&top);
+        texts.append(&about);
+        texts.append(&note);
+
+        let switch = gtk::Switch::builder().valign(Align::Center).build();
+        switch.update_relation(&[
+            gtk::accessible::Relation::LabelledBy(&[cmd.upcast_ref()]),
+            gtk::accessible::Relation::DescribedBy(&[about.upcast_ref()]),
+        ]);
+        switch.connect_active_notify({
+            let app = self.clone();
+            move |s| {
+                if !app.quiet.get() {
+                    app.toggle(index, s.is_active());
+                }
+            }
+        });
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+        line.append(&texts);
+        let drop = (vals.len() > 1).then(|| {
+            let names: Vec<String> = vals.iter().map(|v| value_label(&opt.kind, v)).collect();
+            let model = gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+            let d = gtk::DropDown::builder().model(&model).valign(Align::Center).build();
+            d.set_direction(gtk::TextDirection::Ltr);
+            d.connect_selected_notify({
+                let app = self.clone();
+                move |_| {
+                    if !app.quiet.get() {
+                        app.value_picked(index);
+                    }
+                }
+            });
+            line.append(&d);
+            (d, model)
+        });
+        line.append(&switch);
+        let row = gtk::ListBoxRow::builder().child(&line).build();
+        Row { opt, hay: opt.haystack(), row, switch, cmd, note, drop, vals: RefCell::new(vals) }
+    }
+
+    fn load_covers(self: &Rc<Self>) {
+        for (i, g) in self.games.borrow().iter().enumerate() {
+            let Some(path) = g.cover.clone() else { continue };
+            let (app, id) = (self.clone(), g.id);
+            background(move || load_image(path, 102, 153), move |t| {
+                let Some(t) = t else { return };
+                if let Some(pic) = app.ui().games.row_at_index(i as i32)
+                    .and_then(|r| r.child()?.first_child()?.downcast::<gtk::Picture>().ok())
+                {
+                    pic.set_paintable(Some(&t));
+                }
+                app.covers.borrow_mut().insert(id, t);
+            });
+        }
+    }
+
+    fn switch_language(self: &Rc<Self>) {
+        let (lang, code) = if self.lang.get() == Lang::En { (Lang::Ar, "ar") } else { (Lang::En, "en") };
+        self.lang.set(lang);
+        let file = lang_file();
+        let _ = std::fs::create_dir_all(file.parent().unwrap()).and_then(|()| std::fs::write(file, code));
+        // Rebuild after the click has finished with the button we replace.
+        let app = self.clone();
+        glib::idle_add_local_once(move || app.build());
+    }
+
+    // ── Showing state ────────────────────────────────────────────────────
+
+    fn quietly(&self, f: impl FnOnce()) {
+        let was = self.quiet.replace(true);
+        f();
+        self.quiet.set(was);
+    }
+
+    fn current(&self) -> String {
+        self.games.borrow().get(self.sel.get()).map(|g| g.options.clone()).unwrap_or_default()
+    }
+
+    fn select(self: &Rc<Self>, index: usize) {
+        self.sel.set(index);
+        let ui = self.ui();
+        let Some(g) = self.games.borrow().get(index).cloned() else {
+            return;
+        };
+        ui.title.set_text(&g.name);
+        ui.saved.set_text("");
+        self.finish_edit(false);
+        ui.hero.set_paintable(gdk::Paintable::NONE);
+        if let Some(path) = g.hero.clone() {
+            let app = self.clone();
+            background(move || load_image(path, 1280, 800), move |t| {
+                if app.sel.get() == index {
+                    app.ui().hero.set_paintable(t.as_ref());
+                }
+            });
+        }
+        // Start from the defaults instead of values picked for another game.
+        self.quietly(|| {
+            for r in &ui.rows {
+                if let Some((d, _)) = &r.drop {
+                    d.set_selected(default_value(&r.vals.borrow()) as u32);
+                }
+            }
+        });
+        self.refresh();
+        if ui.chips.iter().any(|(_, c)| c.is_active() && !c.get_visible()) {
+            ui.chips[0].1.set_active(true);
+        }
+        self.show_rows();
+        ui.scroll.vadjustment().set_value(0.0);
+        self.check_fix();
+    }
+
+    /// See if a game with Fix.so on really has the file, and say so if not.
+    fn check_fix(self: &Rc<Self>) {
+        let Some((id, on)) = self.games.borrow().get(self.sel.get()).map(|g| (g.id, crate::fix::is_on(&g.options)))
+        else {
+            return;
+        };
+        if !on {
+            return self.no_fix.set(None);
+        }
+        let (app, steam) = (self.clone(), self.steam.clone());
+        background(move || steam.has_fix(id), move |found| {
+            let now = (!found).then_some(id);
+            if app.games.borrow().get(app.sel.get()).is_some_and(|g| g.id == id) && app.no_fix.replace(now) != now {
+                app.refresh();
+            }
+        });
+    }
+
+    /// Whether the game's Proton build reads this variable, if we can tell.
+    fn supported(&self, tool: &str, opt: &Opt) -> bool {
+        let Kind::Env(key, _) = opt.kind else { return true };
+        // NTSYNC is switched inside Wine itself, not in the script.
+        if !key.starts_with("PROTON_") || key == "PROTON_NO_NTSYNC" {
+            return true;
+        }
+        self.script(tool, |s| s.is_none_or(|s| s.contains(&format!("\"{key}\""))))
+    }
+
+    fn script<T>(&self, tool: &str, read: impl FnOnce(Option<&str>) -> T) -> T {
+        let mut cache = self.scripts.borrow_mut();
+        let script = cache.entry(tool.to_owned()).or_insert_with(|| self.steam.proton_script(tool));
+        read(script.as_deref())
+    }
+
+    /// Whether this Proton build is older than the one that last ran the game.
+    fn is_older(&self, id: u32, tool: &str) -> bool {
+        self.script(tool, |s| s.is_some_and(|s| self.steam.is_older(id, s)))
+    }
+
+    fn show_proton(&self, g: &Game) {
+        let ui = self.ui();
+        ui.proton.set_visible(g.tool.is_some());
+        let Some(tool) = &g.tool else { return };
+        let mut names = self.tools.clone();
+        // Steam may use one we did not find; never show a wrong name instead.
+        if !names.contains(tool) {
+            names.insert(0, tool.clone());
+        }
+        let shown: Vec<String> = names
+            .iter()
+            .map(|n| {
+                let old = if self.is_older(g.id, n) { self.t(" (older)", " (أقدم)") } else { "" };
+                format!("{}{old}", tool_title(n))
+            })
+            .collect();
+        let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
+        ui.proton_model.splice(0, ui.proton_model.n_items(), &shown);
+        ui.proton_drop.set_selected(names.iter().position(|n| n == tool).unwrap_or(0) as u32);
+        let (en, ar) = tool_about(tool);
+        ui.proton_about.set_text(&format!(
+            "{} {}",
+            self.t(en, ar),
+            self.t(
+                "Saves are backed up before every change. The first start after it can be slower.",
+                "يتم نسخ ملفات الحفظ احتياطيًا قبل كل تغيير. أول تشغيل بعده قد يكون أبطأ.",
+            )
+        ));
+        let backups = saves::list_all();
+        ui.proton_restore.set_visible(backups.iter().any(|b| b.id == g.id));
+        ui.proton_clear.set_visible(!backups.is_empty());
+    }
+
+    /// Bring every widget in line with the selected game's options.
+    fn refresh(&self) {
+        let ui = self.ui();
+        let games = self.games.borrow();
+        let Some(g) = games.get(self.sel.get()) else { return };
+        let line = Line::parse(&g.options);
+        self.quietly(|| {
+            let hint = self.t("No launch options yet. Turn one on below.", "لا توجد خيارات بعد. شغّل أي خيار من الأسفل.");
+            ui.line.set_text(if g.options.is_empty() { hint } else { &g.options });
+            ui.line.set_direction(if g.options.is_empty() {
+                gtk::Widget::default_direction()
+            } else {
+                gtk::TextDirection::Ltr
+            });
+            ui.line.set_css_classes(&[if g.options.is_empty() { "dim-label" } else { "cmdline" }]);
+            ui.fix.set_visible(line.is_broken());
+            ui.copy_to.set_visible(self.count_on(g) > 0);
+            for r in &ui.rows {
+                let val = line.get(&r.opt.kind);
+                r.switch.set_active(val.is_some());
+                if let (Some(v), Some((d, model))) = (&val, &r.drop) {
+                    let mut vals = r.vals.borrow_mut();
+                    // Keep a value we don't offer selectable instead of losing it.
+                    let i = vals.iter().position(|x| x == v).unwrap_or_else(|| {
+                        vals.push(v.clone());
+                        model.append(&value_label(&r.opt.kind, v));
+                        vals.len() - 1
+                    });
+                    d.set_selected(i as u32);
+                }
+                self.show_command(r);
+                if val.is_some() { r.row.add_css_class("on") } else { r.row.remove_css_class("on") }
+
+                let missing = r.opt.needs.filter(|b| self.missing.contains(b));
+                r.switch.set_sensitive(missing.is_none() || val.is_some());
+                let note = match (missing, &g.tool) {
+                    (Some(b), _) => match self.lang.get() {
+                        Lang::En => format!("Install {b} first, or the game won't start."),
+                        Lang::Ar => format!("ثبّت {b} أولًا، وإلا لن تفتح اللعبة."),
+                    },
+                    (None, Some(t)) if !self.supported(t, r.opt) => match self.lang.get() {
+                        Lang::En => format!("{} doesn't use this, so it will do nothing.", tool_title(t)),
+                        Lang::Ar => format!("هذا الخيار غير موجود في {}، فلن يغيّر شيئًا.", tool_title(t)),
+                    },
+                    _ if r.opt.kind == crate::fix::KIND && val.is_some() && self.no_fix.get() == Some(g.id) => self.t(
+                        "fix.so isn't in this game's folder. Turn this off and on again.",
+                        "ملف fix.so غير موجود في مجلد اللعبة. أوقف الخيار ثم شغّله من جديد.",
+                    ).to_owned(),
+                    _ => String::new(),
+                };
+                r.note.set_visible(!note.is_empty());
+                r.note.set_text(&note);
+            }
+            let native = self.t("Linux native", "نسخة لينكس");
+            ui.badge.set_text(if g.tool.is_some() { "Proton" } else { native });
+            let tool = g.tool.as_deref().map(tool_title).unwrap_or_default();
+            ui.badge_tool.set_visible(!tool.is_empty());
+            ui.badge_tool.set_text(&tool);
+            self.show_proton(g);
+        });
+        for (g, info) in games.iter().zip(&ui.game_info) {
+            let kind = if g.tool.is_some() { "Proton" } else { self.t("Linux", "لينكس") };
+            let n = self.count_on(g);
+            info.set_text(&match (n, self.lang.get()) {
+                (0, _) => kind.to_owned(),
+                (n, Lang::En) => format!("{kind} · {n} on"),
+                (n, Lang::Ar) => format!("\u{200f}{kind}\u{200f} · {n} مفعّل"),
+            });
+        }
+        self.name_chips(g);
+    }
+
+    fn show_command(&self, r: &Row) {
+        let vals = r.vals.borrow();
+        let i = r.drop.as_ref().map_or(0, |(d, _)| d.selected() as usize);
+        r.cmd.set_text(&r.opt.kind.show(vals.get(i).map_or("", String::as_str)));
+    }
+
+    /// Options that make sense for this kind of game.
+    fn applies(g: &Game, o: &Opt) -> bool {
+        if o.kind == crate::fix::KIND && !crate::fix::is_on(&g.options) && !crate::fix::available() {
+            return false;
+        }
+        match o.plat {
+            Plat::Any => true,
+            Plat::Proton => g.tool.is_some(),
+            Plat::Native => g.tool.is_none(),
+        }
+    }
+
+    fn count_on(&self, g: &Game) -> usize {
+        let line = Line::parse(&g.options);
+        OPTIONS.iter().filter(|o| line.get(&o.kind).is_some()).count()
+    }
+
+    fn name_chips(&self, g: &Game) {
+        let ui = self.ui();
+        for (f, chip) in &ui.chips {
+            let with = |name: &str, n: usize| format!("{name} {n}");
+            if let Filter::Cat(c) = f {
+                chip.set_visible(OPTIONS.iter().any(|o| o.cat == *c && Self::applies(g, o)));
+            }
+            chip.set_label(&match f {
+                Filter::Popular => self.t("Popular", "الأشهر").to_owned(),
+                Filter::On => with(self.t("On", "المفعّلة"), self.count_on(g)),
+                Filter::All => with(self.t("All", "الكل"), OPTIONS.iter().filter(|o| Self::applies(g, o)).count()),
+                Filter::Cat(c) => self.t(c.name().0, c.name().1).to_owned(),
+            });
+        }
+    }
+
+    /// Apply the search text or the selected filter.
+    fn show_rows(&self) {
+        let ui = self.ui();
+        let games = self.games.borrow();
+        let Some(g) = games.get(self.sel.get()) else { return };
+        let query = fold(ui.search.text().trim());
+        let words: Vec<&str> = query.split_whitespace().collect();
+        let line = Line::parse(&g.options);
+        let filter = self.filter.get();
+        let mut shown = Vec::new();
+        for r in &ui.rows {
+            let on = || line.get(&r.opt.kind).is_some();
+            let fits = Self::applies(g, r.opt);
+            let show = if !words.is_empty() {
+                fits && words.iter().all(|w| r.hay.contains(w))
+            } else {
+                match filter {
+                    Filter::Popular => {
+                        fits && r.opt.popular && (r.opt.gpu.is_none() || r.opt.gpu == self.gpu)
+                    }
+                    Filter::On => on(),
+                    Filter::All => fits,
+                    Filter::Cat(c) => fits && r.opt.cat == c,
+                }
+            };
+            r.row.set_visible(show);
+            if show && !shown.contains(&r.opt.cat) {
+                shown.push(r.opt.cat);
+            }
+        }
+        for s in &ui.sections {
+            s.root.set_visible(shown.contains(&s.cat));
+        }
+        ui.empty.set_visible(shown.is_empty());
+        let (icon, title, about) = if words.is_empty() {
+            ("preferences-system-symbolic", self.t("Nothing here", "لا يوجد شيء هنا"),
+             self.t("No option of this kind is on for this game.", "لا يوجد خيار من هذا النوع لهذه اللعبة."))
+        } else {
+            ("system-search-symbolic", self.t("No matching option", "لا يوجد خيار مطابق"),
+             self.t("Try a simpler word, like fps, crash or sound.", "جرّب كلمة أبسط مثل فريمات أو كراش أو صوت."))
+        };
+        ui.empty.set_icon_name(Some(icon));
+        ui.empty.set_title(title);
+        ui.empty.set_description(Some(about));
+    }
+
+    fn show_status(&self, s: Status) {
+        self.status.set(s);
+        let ui = self.ui();
+        ui.dot.set_css_classes(match s {
+            Status::Live => &["dot", "live"],
+            Status::Busy => &["dot", "busy"],
+            Status::Closed => &["dot"],
+        });
+        ui.status.set_text(match s {
+            Status::Live => self.t("Connected to Steam. Changes save instantly.", "متصل بـ Steam. التغييرات تُحفظ فورًا."),
+            Status::Closed => self.t("Steam is closed. Changes save instantly.", "برنامج Steam مغلق. التغييرات تُحفظ فورًا."),
+            Status::Busy => self.t("Steam is open. Saving needs a Steam restart.", "برنامج Steam مفتوح. الحفظ يحتاج إعادة تشغيله."),
+        });
+        ui.banner.set_revealed(s == Status::Busy && !self.pending.borrow().is_empty());
+    }
+
+    fn toast(&self, text: &str) {
+        self.ui().toasts.add_toast(adw::Toast::builder().title(text).timeout(3).use_markup(false).build());
+    }
+
+    // ── Editing ──────────────────────────────────────────────────────────
+
+    fn toggle(self: &Rc<Self>, index: usize, on: bool) {
+        let ui = self.ui();
+        let r = &ui.rows[index];
+        let mut line = Line::parse(&self.current());
+        if on {
+            for o in OPTIONS.iter().filter(|o| o.group.is_some() && o.group == r.opt.group) {
+                line.set(&o.kind, None);
+            }
+        }
+        let i = r.drop.as_ref().map_or(0, |(d, _)| d.selected() as usize);
+        let val = r.vals.borrow()[i].clone();
+        line.set(&r.opt.kind, on.then_some(val.as_str()));
+        self.edited(line.to_string(), 150);
+        if on {
+            r.row.add_css_class("fired");
+            let row = r.row.clone();
+            glib::timeout_add_local_once(Duration::from_millis(450), move || row.remove_css_class("fired"));
+        }
+    }
+
+    fn value_picked(self: &Rc<Self>, index: usize) {
+        let ui = self.ui();
+        let r = &ui.rows[index];
+        if r.switch.is_active() {
+            self.toggle(index, true);
+        } else {
+            self.show_command(r);
+        }
+    }
+
+    fn clear(self: &Rc<Self>) {
+        let old = self.current();
+        if old.is_empty() {
+            return;
+        }
+        let index = self.sel.get();
+        self.edited(String::new(), 0);
+        let toast = adw::Toast::builder()
+            .title(self.t("All options removed", "تم حذف كل الخيارات"))
+            .button_label(self.t("Undo", "تراجع"))
+            .build();
+        toast.connect_button_clicked({
+            let app = self.clone();
+            move |_| app.change(index, old.clone(), 0)
+        });
+        self.ui().toasts.add_toast(toast);
+    }
+
+    /// Pick options of this game and the games that should get them too.
+    fn ask_copy(self: &Rc<Self>) -> Rc<CopyDialog> {
+        let from = self.sel.get();
+        let line = Line::parse(&self.current());
+        let list = || gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+        let wrapped = |text: &str| {
+            let l = label(text, &["dim-label"]);
+            l.set_wrap(true);
+            l
+        };
+        let check_row = |title: &str, about: &str, on: bool| {
+            let check = gtk::CheckButton::builder().active(on).valign(Align::Center).build();
+            // Names can contain "&", so markup has to be off before they are set.
+            let row = adw::ActionRow::builder().use_markup(false).build();
+            row.set_title(title);
+            row.set_subtitle(about);
+            row.add_prefix(&check);
+            row.set_activatable_widget(Some(&check));
+            (row, check)
+        };
+
+        let body = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical).spacing(10)
+            .margin_start(16).margin_end(16).margin_top(4).margin_bottom(16).build();
+        body.append(&wrapped(self.t(
+            "Adds the ticked options to the games you pick. Everything else those games have stays.",
+            "يضيف الخيارات المحددة إلى الألعاب التي تختارها. باقي خيارات تلك الألعاب لا تتغيّر.",
+        )));
+
+        body.append(&label(self.t("Options", "الخيارات"), &["heading"]));
+        let options = list();
+        let mut picks = Vec::new();
+        let mut rest = Line::parse(&line.to_string());
+        for opt in OPTIONS {
+            let Some(val) = line.get(&opt.kind) else { continue };
+            // Mods and arguments rarely fit another game.
+            let own = matches!(opt.cat, Cat::Mods | Cat::Args);
+            let about = match (own, opt.cat) {
+                (true, _) => self.t("Often only right for this game", "غالبًا يناسب هذه اللعبة فقط"),
+                (_, cat) => self.t(cat.name().0, cat.name().1),
+            };
+            let (row, check) = check_row(&opt.kind.show(&val), about, !own);
+            options.append(&row);
+            picks.push((opt, val, check));
+        }
+        for (opt, ..) in &picks {
+            rest.set(&opt.kind, None);
+        }
+        body.append(&options);
+        let rest = rest.to_string().replace(crate::launch::COMMAND, "").trim().to_owned();
+        if !rest.is_empty() {
+            body.append(&wrapped(&format!("{} \u{2066}{rest}\u{2069}", self.t("Not copied:", "لن يُنسخ:"))));
+        }
+
+        let head = gtk::Box::builder().spacing(8).margin_top(8).build();
+        let title = label(self.t("Games", "الألعاب"), &["heading"]);
+        title.set_hexpand(true);
+        let all = gtk::Button::with_label(self.t("Select all", "تحديد الكل"));
+        head.append(&title);
+        head.append(&all);
+        body.append(&head);
+        let search = gtk::SearchEntry::builder().placeholder_text(self.t("Search games", "ابحث عن لعبة")).build();
+        body.append(&search);
+        let list = list();
+        let mut games = Vec::new();
+        for (i, g) in self.games.borrow().iter().enumerate().filter(|(i, _)| *i != from) {
+            let (row, check) = check_row(&g.name, "", false);
+            let art = gtk::Picture::builder()
+                .width_request(26).height_request(39).content_fit(gtk::ContentFit::Cover)
+                .valign(Align::Center).css_classes(["cover"]).overflow(gtk::Overflow::Hidden).build();
+            art.set_paintable(self.covers.borrow().get(&g.id));
+            // Prefixes are added at the front, so this puts the tick first again.
+            row.remove(&check);
+            row.add_prefix(&art);
+            row.add_prefix(&check);
+            list.append(&row);
+            games.push((i, row, check));
+        }
+        body.append(&list);
+
+        let go = gtk::Button::builder().css_classes(["suggested-action", "pill"]).halign(Align::Center)
+            .margin_top(10).margin_bottom(12).build();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&body).build()));
+        view.add_bottom_bar(&go);
+        let dialog = adw::Dialog::builder()
+            .title(self.t("Copy to other games", "نسخ إلى ألعاب أخرى"))
+            .content_width(480).content_height(700).child(&view).build();
+        let d = Rc::new(CopyDialog { dialog, picks, games, search, all, go });
+
+        for (_, _, check) in &d.picks {
+            let (app, d) = (self.clone(), Rc::downgrade(&d));
+            check.connect_toggled(move |_| {
+                if let Some(d) = d.upgrade() {
+                    app.show_copy(&d);
+                }
+            });
+        }
+        for (_, _, check) in &d.games {
+            let (app, d) = (self.clone(), Rc::downgrade(&d));
+            check.connect_toggled(move |_| {
+                if let Some(d) = d.upgrade() {
+                    app.name_copy(&d);
+                }
+            });
+        }
+        d.search.connect_search_changed({
+            let d = Rc::downgrade(&d);
+            move |s| {
+                let Some(d) = d.upgrade() else { return };
+                let q = fold(s.text().trim());
+                for (_, row, _) in &d.games {
+                    row.set_visible(fold(&row.title()).contains(&q));
+                }
+            }
+        });
+        d.all.connect_clicked({
+            let d = Rc::downgrade(&d);
+            move |_| {
+                let Some(d) = d.upgrade() else { return };
+                let shown: Vec<_> = d.games.iter().filter(|(_, r, _)| r.get_visible() && r.is_sensitive()).collect();
+                // A second click takes them all out again.
+                let on = !shown.iter().all(|(.., c)| c.is_active());
+                shown.iter().for_each(|(.., c)| c.set_active(on));
+            }
+        });
+        // The button keeps the dialog's data alive for as long as it exists.
+        d.go.connect_clicked({
+            let (app, weak) = (self.clone(), Rc::downgrade(&d));
+            move |_| {
+                if let Some(d) = weak.upgrade() {
+                    app.copy_options(&d);
+                    d.dialog.close();
+                }
+            }
+        });
+        d.dialog.connect_closed({
+            let keep = RefCell::new(Some(d.clone()));
+            move |_| {
+                keep.take();
+            }
+        });
+        self.show_copy(&d);
+        d.dialog.present(Some(&self.window));
+        d
+    }
+
+    /// What a game's options become with the ticked ones added.
+    fn with_copied(d: &CopyDialog, g: &Game) -> String {
+        let mut line = Line::parse(&g.options);
+        for (opt, val, _) in d.picks.iter().filter(|(o, _, c)| c.is_active() && Self::applies(g, o)) {
+            // Leave the option itself in place, so copying twice changes nothing.
+            for o in OPTIONS.iter().filter(|o| o.group.is_some() && o.group == opt.group && o.kind != opt.kind) {
+                line.set(&o.kind, None);
+            }
+            line.set(&opt.kind, Some(val));
+        }
+        line.to_string()
+    }
+
+    /// Mark the games that would not change.
+    fn show_copy(&self, d: &CopyDialog) {
+        let games = self.games.borrow();
+        for (i, row, check) in &d.games {
+            let g = &games[*i];
+            let fits = d.picks.iter().any(|(o, _, c)| c.is_active() && Self::applies(g, o));
+            let new = Self::with_copied(d, g) != Line::parse(&g.options).to_string();
+            row.set_sensitive(new);
+            if !new {
+                check.set_active(false);
+            }
+            row.set_subtitle(match (new, fits, g.tool.is_some()) {
+                (false, true, _) => self.t("Already has these", "موجودة فيها من قبل"),
+                (false, false, false) if d.picks.iter().any(|(.., c)| c.is_active()) => {
+                    self.t("Linux · these are only for Proton", "لينكس · هذه الخيارات لألعاب Proton فقط")
+                }
+                (.., true) => "Proton",
+                (.., false) => self.t("Linux", "لينكس"),
+            });
+        }
+        drop(games);
+        self.name_copy(d);
+    }
+
+    fn name_copy(&self, d: &CopyDialog) {
+        let n = d.games.iter().filter(|(.., c)| c.is_active()).count();
+        d.go.set_sensitive(n > 0);
+        d.go.set_label(&match (n, self.lang.get()) {
+            (0, _) => self.t("Pick games to copy to", "اختر الألعاب").to_owned(),
+            (1, Lang::En) => "Copy to 1 game".into(),
+            (n, Lang::En) => format!("Copy to {n} games"),
+            (n, Lang::Ar) => format!("نسخ ({n})"),
+        });
+    }
+
+    fn copy_options(self: &Rc<Self>, d: &CopyDialog) {
+        let mut edits = Vec::new();
+        let mut copied = Vec::new();
+        for (i, ..) in d.games.iter().filter(|(.., c)| c.is_active()) {
+            let g = &self.games.borrow()[*i];
+            let new = Self::with_copied(d, g);
+            copied.push(Copied { id: g.id, old: g.options.clone(), new: new.clone() });
+            edits.push((*i, new));
+        }
+        self.copied.replace(copied);
+        self.change_all(edits, 0);
+    }
+
+    /// Once a copy is really stored, say so and offer to take it back.
+    fn show_copied(self: &Rc<Self>, stored: &Changes) {
+        if !self.copied.borrow().first().is_some_and(|c| stored.options.get(&c.id) == Some(&c.new)) {
+            return;
+        }
+        let copied = self.copied.take();
+        let toast = adw::Toast::builder()
+            .title(match (copied.len(), self.lang.get()) {
+                (1, Lang::En) => "Copied to 1 game".to_owned(),
+                (n, Lang::En) => format!("Copied to {n} games"),
+                (n, Lang::Ar) => format!("تم النسخ. عدد الألعاب: {n}"),
+            })
+            .button_label(self.t("Undo", "تراجع")).timeout(8).build();
+        toast.connect_button_clicked({
+            let app = self.clone();
+            move |_| app.undo_copy(&copied)
+        });
+        self.ui().toasts.add_toast(toast);
+    }
+
+    /// Put back the options from before, except where they changed again since.
+    fn undo_copy(self: &Rc<Self>, copied: &[Copied]) {
+        let edits = copied.iter().filter_map(|c| {
+            let i = self.games.borrow().iter().position(|g| g.id == c.id && g.options == c.new)?;
+            Some((i, c.old.clone()))
+        }).collect();
+        self.change_all(edits, 0);
+    }
+
+    fn proton_picked(self: &Rc<Self>) {
+        let index = self.sel.get();
+        let (id, current) = {
+            let games = self.games.borrow();
+            let Some(g) = games.get(index) else { return };
+            let Some(tool) = g.tool.clone() else { return };
+            (g.id, tool)
+        };
+        // Same list as show_proton, where an unknown current build comes first.
+        let extra = usize::from(!self.tools.contains(&current));
+        let picked = self.ui().proton_drop.selected() as usize;
+        let Some(tool) = picked.checked_sub(extra).and_then(|i| self.tools.get(i)).cloned() else { return };
+        if tool == current {
+            return;
+        }
+        if playing(id) {
+            self.toast(self.t("Close the game first.", "أغلق اللعبة أولًا."));
+            return self.refresh();
+        }
+        if !self.is_older(id, &tool) {
+            return self.change_proton(index, tool);
+        }
+        let d = adw::AlertDialog::new(
+            Some(self.t("Switch to an older Proton?", "التبديل إلى Proton أقدم؟")),
+            Some(self.t(
+                "Save files stay, but an older Proton resets the game's Windows registry. Some games, mostly Unity ones, keep settings or progress there.\n\nA backup is made first. If something is missing after you start the game, close it and press “Restore saves”.",
+                "ملفات الحفظ تبقى، لكن الإصدار الأقدم يعيد ضبط سجل ويندوز (الريجستري) الخاص باللعبة. بعض الألعاب، خصوصًا ألعاب Unity، تحفظ فيه الإعدادات أو التقدم.\n\nسيتم عمل نسخة احتياطية أولًا. إذا نقص شيء بعد تشغيل اللعبة، أغلقها واضغط «استرجاع الحفظ».",
+            )),
+        );
+        d.add_response("stay", self.t("Keep current", "إبقاء الحالي"));
+        d.add_response("go", self.t("Back up and switch", "نسخ احتياطي وتبديل"));
+        d.set_response_appearance("go", adw::ResponseAppearance::Destructive);
+        d.set_default_response(Some("stay"));
+        d.set_close_response("stay");
+        let app = self.clone();
+        d.connect_response(None, move |_, r| {
+            if r == "go" { app.change_proton(index, tool.clone()) } else { app.refresh() }
+        });
+        d.present(Some(&self.window));
+    }
+
+    fn change_proton(self: &Rc<Self>, index: usize, tool: String) {
+        let id = {
+            let mut games = self.games.borrow_mut();
+            games[index].tool = Some(tool.clone());
+            games[index].id
+        };
+        self.pending.borrow_mut().tools.insert(id, tool);
+        self.refresh();
+        self.save();
+    }
+
+    fn ask_restore(self: &Rc<Self>) {
+        let Some((id, name)) = self.games.borrow().get(self.sel.get()).map(|g| (g.id, g.name.clone())) else {
+            return;
+        };
+        let backups = saves::list(id);
+        let dates: Vec<String> = backups
+            .iter()
+            .map(|b| {
+                let when = glib::DateTime::from_unix_local(b.when).and_then(|d| d.format("%Y-%m-%d  %H:%M"));
+                format!("{}  ·  Proton {}", when.unwrap_or_default(), b.tool)
+            })
+            .collect();
+        let pick = gtk::DropDown::from_strings(&dates.iter().map(String::as_str).collect::<Vec<_>>());
+        pick.set_direction(gtk::TextDirection::Ltr);
+        let d = adw::AlertDialog::new(
+            Some(self.t("Restore saves?", "استرجاع ملفات الحفظ؟")),
+            Some(&match self.lang.get() {
+                Lang::En => format!("{name} goes back to its saves and settings from the backup you choose. Your saves as they are now are backed up first."),
+                Lang::Ar => format!("ستعود ملفات الحفظ والإعدادات في {name} إلى النسخة التي تختارها. سيتم أولًا نسخ ملفات الحفظ الحالية احتياطيًا."),
+            }),
+        );
+        d.set_extra_child(Some(&pick));
+        d.add_response("stay", self.t("Cancel", "إلغاء"));
+        d.add_response("go", self.t("Restore", "استرجاع"));
+        d.set_response_appearance("go", adw::ResponseAppearance::Suggested);
+        d.set_close_response("stay");
+        let app = self.clone();
+        d.connect_response(Some("go"), move |_, _| {
+            if playing(id) {
+                return app.toast(app.t("Close the game first.", "أغلق اللعبة أولًا."));
+            }
+            let Some(b) = backups.get(pick.selected() as usize).cloned() else { return };
+            let (steam, app) = (app.steam.clone(), app.clone());
+            background(move || steam.restore(id, &b), move |r| match r {
+                Ok(()) => {
+                    app.refresh();
+                    app.toast(app.t("Saves restored", "تم استرجاع ملفات الحفظ"));
+                }
+                Err(e) => app.toast(&format!("{} {e}", app.t("Couldn't restore:", "تعذّر الاسترجاع:"))),
+            });
+        });
+        d.present(Some(&self.window));
+    }
+
+    fn ask_clear(self: &Rc<Self>) {
+        let backups = saves::list_all();
+        let mut names: Vec<String> = Vec::new();
+        for b in &backups {
+            let games = self.games.borrow();
+            let name = games.iter().find(|g| g.id == b.id).map_or_else(|| b.id.to_string(), |g| g.name.clone());
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        let size = glib::format_size(backups.iter().map(saves::size).sum());
+        let d = adw::AlertDialog::new(
+            Some(self.t("Clear old saves?", "حذف الحفظ القديم؟")),
+            Some(&match self.lang.get() {
+                Lang::En => format!(
+                    "This deletes the backup copies ({size}) of:\n{}\n\nThe saves inside your games stay as they are.",
+                    names.join("\n")
+                ),
+                Lang::Ar => format!(
+                    "سيتم حذف النسخ الاحتياطية ({size}) لهذه الألعاب:\n{}\n\nملفات الحفظ داخل ألعابك تبقى كما هي.",
+                    names.join("\n")
+                ),
+            }),
+        );
+        d.add_response("stay", self.t("Cancel", "إلغاء"));
+        d.add_response("go", self.t("Clear", "حذف"));
+        d.set_response_appearance("go", adw::ResponseAppearance::Destructive);
+        d.set_close_response("stay");
+        let app = self.clone();
+        d.connect_response(Some("go"), move |_, _| {
+            let (steam, app, backups) = (app.steam.clone(), app.clone(), backups.clone());
+            background(move || steam.clear_backups(&backups), move |r| {
+                app.refresh();
+                match r {
+                    Ok(()) => app.toast(app.t("Old saves cleared", "تم حذف الحفظ القديم")),
+                    Err(e) => app.toast(&format!("{} {e}", app.t("Couldn't clear:", "تعذّر الحذف:"))),
+                }
+            });
+        });
+        d.present(Some(&self.window));
+    }
+
+    fn begin_edit(&self) {
+        let ui = self.ui();
+        ui.entry.set_text(&self.current());
+        self.show_editor(true);
+        ui.entry.grab_focus();
+        ui.entry.set_position(-1);
+    }
+
+    fn finish_edit(self: &Rc<Self>, apply: bool) {
+        let ui = self.ui();
+        let typed = ui.entry.text().trim().to_owned();
+        let was_open = ui.entry.get_visible();
+        self.show_editor(false);
+        if was_open && apply && typed != self.current() {
+            self.edited(typed, 0);
+        }
+    }
+
+    fn show_editor(&self, open: bool) {
+        let ui = self.ui();
+        ui.entry.set_visible(open);
+        ui.line.set_visible(!open);
+        ui.edit.set_icon_name(if open { "adw-entry-apply-symbolic" } else { "adw-entry-edit-symbolic" });
+        ui.edit.set_tooltip_text(Some(if open { self.t("Done", "تم") } else { self.t("Edit by hand", "تعديل يدوي") }));
+    }
+
+    fn edited(self: &Rc<Self>, options: String, delay: u64) {
+        self.change(self.sel.get(), options, delay);
+    }
+
+    fn change(self: &Rc<Self>, index: usize, options: String, delay: u64) {
+        self.change_all(vec![(index, options)], delay);
+    }
+
+    fn change_all(self: &Rc<Self>, edits: Vec<(usize, String)>, delay: u64) {
+        for (index, options) in edits {
+            let game = &mut self.games.borrow_mut()[index];
+            game.options = options.clone();
+            self.pending.borrow_mut().options.insert(game.id, options);
+        }
+        self.refresh();
+        if let Some(t) = self.timer.take() {
+            t.remove();
+        }
+        let app = self.clone();
+        *self.timer.borrow_mut() = Some(glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+            app.timer.take();
+            app.save();
+        }));
+    }
+
+    // ── Talking to Steam ─────────────────────────────────────────────────
+
+    fn save(self: &Rc<Self>) {
+        let changes = self.pending.borrow().clone();
+        if self.saving.get() || changes.is_empty() {
+            return;
+        }
+        self.saving.set(true);
+        let (app, steam, sent) = (self.clone(), self.steam.clone(), changes.clone());
+        background(move || steam.save(&sent), move |result| {
+            app.saving.set(false);
+            match result {
+                Ok(Saved::SteamBusy) => {
+                    app.ui().saved.set_text(app.t("Not saved yet", "لم يُحفظ بعد"));
+                    app.show_status(Status::Busy);
+                }
+                Ok(s) => {
+                    app.pending.borrow_mut().forget(&changes);
+                    app.ui().saved.set_text(app.t("Saved ✓", "تم الحفظ ✓"));
+                    app.check_fix();
+                    app.show_copied(&changes);
+                    if !changes.tools.is_empty() {
+                        // A game that never ran has nothing to back up yet.
+                        let kept = changes.tools.keys().any(|id| app.steam.prefix(*id).is_some());
+                        app.toast(if kept {
+                            app.t("Proton changed. Saves were backed up.", "تم تغيير Proton. تم نسخ ملفات الحفظ احتياطيًا.")
+                        } else {
+                            app.t("Proton changed.", "تم تغيير Proton.")
+                        });
+                        // A new backup may have appeared.
+                        app.refresh();
+                    }
+                    app.show_status(if s == Saved::Live { Status::Live } else { Status::Closed });
+                    // Something changed again while we were saving.
+                    if app.timer.borrow().is_none() {
+                        app.save();
+                    }
+                }
+                Err(e) => {
+                    app.copied.take();
+                    app.ui().saved.set_text(app.t("Not saved", "لم يُحفظ"));
+                    app.toast(&format!("{} {e}", app.t("Couldn't save:", "تعذّر الحفظ:")));
+                    let fix = changes.options.values().any(|o| crate::fix::is_on(o));
+                    if fix || !changes.tools.is_empty() {
+                        // Show what is really set, not what failed.
+                        let mut pending = app.pending.borrow_mut();
+                        pending.tools.clear();
+                        if fix {
+                            pending.options.clear();
+                        }
+                        drop(pending);
+                        app.sync();
+                    }
+                }
+            }
+        });
+    }
+
+    /// Re-read everything, unless there are edits of our own to store first.
+    fn sync(self: &Rc<Self>) {
+        if !self.pending.borrow().is_empty() {
+            return self.save();
+        }
+        let ids: Vec<u32> = self.games.borrow().iter().map(|g| g.id).collect();
+        let (app, steam) = (self.clone(), self.steam.clone());
+        background(
+            move || {
+                let live = steam.read_live(&ids);
+                let status = match (&live, steam.running()) {
+                    (Some(_), _) => Status::Live,
+                    (None, true) => Status::Busy,
+                    (None, false) => Status::Closed,
+                };
+                (live, steam.games(), status)
+            },
+            move |(live, disk, status)| {
+                app.show_status(status);
+                if !app.pending.borrow().is_empty() || app.saving.get() {
+                    return;
+                }
+                let mut changed = false;
+                for g in app.games.borrow_mut().iter_mut() {
+                    let (options, tool) = if let Some(d) = live.as_ref().and_then(|l| l.get(&g.id)) {
+                        let tool = (!is_native_tool(&d.tool)).then(|| d.tool.clone());
+                        (d.options.clone(), tool)
+                    } else if let Some(d) = disk.iter().find(|d| d.id == g.id) {
+                        (d.options.clone(), d.tool.clone())
+                    } else {
+                        continue;
+                    };
+                    if g.options != options || g.tool != tool {
+                        (g.options, g.tool) = (options, tool);
+                        changed = true;
+                    }
+                }
+                if changed {
+                    app.refresh();
+                    app.show_rows();
+                    app.check_fix();
+                }
+            },
+        );
+    }
+
+    fn closing(self: &Rc<Self>) -> glib::Propagation {
+        let changes = self.pending.borrow().clone();
+        if self.leaving.get() || changes.is_empty() {
+            return glib::Propagation::Proceed;
+        }
+        // The last toggle may still be waiting for its timer: store it now.
+        match self.steam.save(&changes) {
+            Ok(Saved::Live | Saved::File) => glib::Propagation::Proceed,
+            Ok(Saved::SteamBusy) => {
+                self.ask_restart(true);
+                glib::Propagation::Stop
+            }
+            Err(e) => {
+                let d = adw::AlertDialog::new(Some(self.t("Changes weren't saved", "لم تُحفظ التغييرات")), Some(&e));
+                d.add_response("stay", self.t("Go back", "رجوع"));
+                d.add_response("quit", self.t("Close anyway", "إغلاق على أي حال"));
+                d.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+                self.ask(d);
+                glib::Propagation::Stop
+            }
+        }
+    }
+
+    fn ask(self: &Rc<Self>, d: adw::AlertDialog) {
+        d.set_close_response("stay");
+        let app = self.clone();
+        d.connect_response(None, move |_, r| match r {
+            "quit" => app.quit(),
+            "restart" => app.restart_steam(false),
+            "restart-quit" => app.restart_steam(true),
+            _ => {}
+        });
+        d.present(Some(&self.window));
+    }
+
+    fn quit(&self) {
+        self.leaving.set(true);
+        self.window.close();
+    }
+
+    fn ask_restart(self: &Rc<Self>, then_quit: bool) {
+        let d = adw::AlertDialog::new(
+            Some(self.t("Restart Steam to save?", "إعادة تشغيل Steam للحفظ؟")),
+            Some(self.t(
+                "Steam replaces these settings when it closes, so it has to be closed while saving. It opens again right after.",
+                "برنامج Steam يستبدل هذه الإعدادات عند إغلاقه، لذلك يجب إغلاقه أثناء الحفظ، وسيفتح من جديد بعدها مباشرة.",
+            )),
+        );
+        d.add_response("stay", self.t("Cancel", "إلغاء"));
+        if then_quit {
+            d.add_response("quit", self.t("Discard changes", "تجاهل التغييرات"));
+            d.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
+        }
+        let yes = if then_quit { "restart-quit" } else { "restart" };
+        d.add_response(yes, self.t("Restart Steam", "إعادة التشغيل"));
+        d.set_response_appearance(yes, adw::ResponseAppearance::Suggested);
+        self.ask(d);
+    }
+
+    fn restart_steam(self: &Rc<Self>, then_quit: bool) {
+        let changes = self.pending.borrow().clone();
+        self.toast(self.t("Closing Steam…", "جارٍ إغلاق Steam…"));
+        let (app, steam, sent) = (self.clone(), self.steam.clone(), changes.clone());
+        background(move || steam.stop_and_save(&sent), move |result| match result {
+            Ok(()) => {
+                app.pending.borrow_mut().forget(&changes);
+                app.ui().saved.set_text(app.t("Saved ✓", "تم الحفظ ✓"));
+                app.show_status(Status::Closed);
+                // The desktop entry keeps any custom way the user starts Steam.
+                let entry = gio::AppInfo::all().into_iter().find(|a| a.id().as_deref() == Some("steam.desktop"));
+                let started = match entry {
+                    Some(e) => e.launch(&[], gio::AppLaunchContext::NONE).is_ok(),
+                    None => std::process::Command::new("steam").spawn().is_ok(),
+                };
+                if !started {
+                    app.toast(app.t("Saved. Please open Steam yourself.", "تم الحفظ. افتح Steam بنفسك."));
+                } else if then_quit {
+                    app.quit();
+                }
+            }
+            Err(StopError::GameRunning) => app.toast(app.t("Close your game first.", "أغلق اللعبة أولًا.")),
+            Err(StopError::Timeout) => app.toast(app.t("Steam is still open. Close it yourself, then try again.", "برنامج Steam ما زال مفتوحًا. أغلقه بنفسك ثم حاول مرة ثانية.")),
+            Err(StopError::Other(e)) => app.toast(&e),
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "ui_test.rs"]
+mod tests;
