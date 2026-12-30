@@ -396,6 +396,17 @@ fn fix_so() {
     pick_game(&app, "Cuphead");
     assert_eq!(visible(&app)[0], "LD_AUDIT=./fix.so");
 
+    // Opening a Zinad that came with a newer file updates the game.
+    flip(true);
+    assert_eq!(read("Cuphead/fix.so").as_deref(), Some("stand-in"));
+    std::fs::write(data.join("zinad/fix.so"), "newer").unwrap();
+    let again = App::start(&gtk_app, Steam::find().unwrap(), Lang::En);
+    spin(500);
+    assert_eq!(read("Cuphead/fix.so").as_deref(), Some("newer"));
+    again.window.destroy();
+    flip(false);
+    assert!(read("Cuphead/fix.so").is_none());
+
     app.switch_language();
     spin(300);
     pick_game(&app, "Hades");

@@ -94,6 +94,27 @@ fn put_in(source: &Path, record: &Path, dirs: &[PathBuf]) -> Result<(), String> 
     Ok(())
 }
 
+/// Bring the copies already in games up to date after Zinad itself was updated.
+/// Files that are gone or were changed since are left as they are.
+pub fn refresh() -> Result<(), String> {
+    let (Some(source), Some(data)) = (source(), data_dir()) else { return Ok(()) };
+    refresh_in(&source, &data.join("fix"))
+}
+
+fn refresh_in(source: &Path, records: &Path) -> Result<(), String> {
+    let mut result = Ok(());
+    for record in fs::read_dir(records).into_iter().flatten().flatten().map(|e| e.path()) {
+        let dirs: Vec<PathBuf> = copies(&record)
+            .into_iter()
+            .filter(|(s, p)| stamp(p).as_ref() == Some(s))
+            .filter_map(|(_, p)| p.parent().map(Path::to_owned))
+            .collect();
+        // One game that can't be written to must not hold back the others.
+        result = result.and(put_in(source, &record, &dirs));
+    }
+    result
+}
+
 /// Delete the copies made for a game.
 pub fn take(id: u32) {
     if let Ok((_, record)) = paths(id) {
@@ -162,6 +183,41 @@ mod tests {
         fs::write(a.join(FILE), "changed").unwrap();
         take_in(&record);
         assert_eq!(fs::read_to_string(a.join(FILE)).unwrap(), "changed");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn refresh_updates_only_untouched_copies() {
+        let root = std::env::temp_dir().join(format!("zinad-refresh-{}", std::process::id()));
+        let (source, records) = (root.join("data/fix.so"), root.join("data/fix"));
+        let dirs = ["ours", "changed", "gone", "by hand"].map(|d| root.join(d));
+        for d in dirs.iter().chain([&root.join("data")]) {
+            fs::create_dir_all(d).unwrap();
+        }
+        let read = |d: &PathBuf| fs::read_to_string(d.join(FILE)).ok();
+        // Nothing was ever copied.
+        refresh_in(&source, &records).unwrap();
+
+        fs::write(&source, "one").unwrap();
+        fs::write(dirs[3].join(FILE), "by hand").unwrap();
+        put_in(&source, &records.join("7"), &dirs[..2]).unwrap();
+        put_in(&source, &records.join("8"), &dirs[2..]).unwrap();
+        fs::write(dirs[1].join(FILE), "changed").unwrap();
+        fs::remove_file(dirs[2].join(FILE)).unwrap();
+
+        fs::write(&source, "two!").unwrap();
+        refresh_in(&source, &records).unwrap();
+        assert_eq!(read(&dirs[0]).as_deref(), Some("two!"));
+        assert_eq!(read(&dirs[1]).as_deref(), Some("changed"));
+        assert_eq!(read(&dirs[2]), None);
+        assert_eq!(read(&dirs[3]).as_deref(), Some("by hand"));
+
+        // Without a source the copies stay, and they can still be taken out.
+        fs::remove_file(&source).unwrap();
+        refresh_in(&source, &records).unwrap();
+        assert_eq!(read(&dirs[0]).as_deref(), Some("two!"));
+        take_in(&records.join("7"));
+        assert_eq!(read(&dirs[0]), None);
         fs::remove_dir_all(&root).unwrap();
     }
 

@@ -312,6 +312,14 @@ impl App {
         gtk_app.set_accels_for_action("win.find", &["<Control>f"]);
         gtk_app.set_accels_for_action("window.close", &["<Control>q", "<Control>w"]);
         app.window.present();
+        background(
+            {
+                let steam = app.steam.clone();
+                move || steam.refresh_fixes()
+            },
+            // The older copies still work, so this is not worth a message.
+            |r| r.unwrap_or_else(|e| eprintln!("zinad: fix.so was not updated: {e}")),
+        );
         app.sync();
         app.load_covers();
         app

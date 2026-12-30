@@ -256,6 +256,12 @@ impl Steam {
         options.iter().filter(|(_, o)| !fix::is_on(o)).for_each(|(id, _)| fix::take(*id));
     }
 
+    /// Give games the fix.so of this version of Zinad, if they have an older one.
+    pub fn refresh_fixes(&self) -> Result<(), String> {
+        let _guard = SAVE.lock().unwrap_or_else(|e| e.into_inner());
+        fix::refresh()
+    }
+
     /// Whether fix.so is everywhere the game may look for it.
     pub fn has_fix(&self, id: u32) -> bool {
         fix::is_in(&self.fix_dirs(id))

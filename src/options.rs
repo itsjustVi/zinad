@@ -158,8 +158,8 @@ const ON: &[&str] = &["1"];
 
 pub const OPTIONS: &[Opt] = &[
     o(Cat::FixSo, Any, crate::fix::KIND,
-        "Don't use it if you don't know what it is. Copies fix.so into the game's folder and loads it when the game starts. Turning it off removes the file again.",
-        "لا تستخدمه إذا كنت لا تعرف ما هو. ينسخ ملف fix.so إلى مجلد اللعبة ويشغّله مع بدايتها. عند إيقافه يُحذف الملف من اللعبة.",
+        "Don't use it if you don't know what it is, and never in games with anti-cheat. Copies fix.so into the game's folder and loads it when the game starts. Turning it off removes the file again.",
+        "لا تستخدمه إذا كنت لا تعرف ما هو، ولا تستخدمه أبدًا في ألعاب فيها حماية ضد الغش (Anti-Cheat). ينسخ ملف fix.so إلى مجلد اللعبة ويشغّله مع بدايتها. عند إيقافه يُحذف الملف من اللعبة.",
         "fix.so fixso حل فكس").pop(),
     // ── Performance ──────────────────────────────────────────────────────
     o(Perf, Any, Wrap("gamemoderun"),

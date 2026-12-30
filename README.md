@@ -9,9 +9,19 @@ Zinad (زناد) is Arabic for *trigger*.
 Switch Steam launch options on and off for each installed game, in English and Arabic.
 Works with Proton games and native Linux games.
 
-    ./install.sh
+## Install
 
-Needs GTK 4.18+, libadwaita 1.7+ and Rust.
+    curl -fsSL https://raw.githubusercontent.com/itsjustVi/zinad/main/get.sh | sh
+
+Run the same line again to update.
+
+- **Arch, CachyOS and similar**: installs a ready-made package with `pacman`. Remove it with
+  `sudo pacman -R zinad`.
+- **Other distros**: builds it for your user. Needs Rust 1.92+, GTK 4.18+ and libadwaita 1.7+.
+
+Don't want to pipe a script into `sh`? Download the package from
+[Releases](https://github.com/itsjustVi/zinad/releases) and run `sudo pacman -U` on it, or clone
+this repository and run `./install.sh`.
 
 ## How changes are saved
 
@@ -48,7 +58,7 @@ Linux games, and Undo puts everything back.
 > **Don't use it if you don't know what it is.**
 > **Don't use it in any game with anti-cheat.**
 
-One switch, for Linux and Proton games. It copies `~/.local/share/zinad/fix.so` into the game's
+One switch, for Linux and Proton games. It copies Zinad's `fix.so` into the game's
 folder and adds `LD_AUDIT=./fix.so`. Some games start in a folder inside their main one, which Zinad
 reads from Steam's log after the first start; those get a copy in both. Turning it off deletes only
 the copies Zinad made. A `fix.so` you put there yourself is never replaced or deleted.
