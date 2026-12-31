@@ -1,0 +1,2 @@
+# Pictures and the video are for the GitHub page; leave them out of source downloads.
+docs export-ignore

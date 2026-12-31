@@ -9,6 +9,21 @@ Just a stupid app for lazy people who don't want to write Steam launch options.
 Pick a game, flip a switch, done. Works with Proton games and native Linux games, in English and
 Arabic. Zinad (زناد) is Arabic for *trigger*.
 
+[![Zinad video: press to watch it with sound](docs/video.webp)](docs/zinad.mp4)
+
+Press it to watch the whole video, with sound.
+
+## How it looks
+
+The window takes its art and colour from the game you pick. Whatever is on lights up.
+
+![Hades with performance mode on](docs/hades.webp)
+
+| | |
+|---|---|
+| ![Risk of Rain 2 with the FPS overlay on](docs/risk.webp) | ![Project Zomboid, a native Linux game](docs/native.webp) |
+| ![Cyberpunk 2077, in Arabic](docs/arabic.webp) | ![Kingdom Hearts, in light mode](docs/light.webp) |
+
 ## Fast
 
 Made in Rust.
