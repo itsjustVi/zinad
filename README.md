@@ -9,9 +9,9 @@ Just a stupid app for lazy people who don't want to write Steam launch options.
 Pick a game, flip a switch, done. Works with Proton games and native Linux games, in English and
 Arabic. Zinad (زناد) is Arabic for *trigger*.
 
-[![Zinad video: press to watch it with sound](docs/video.webp)](docs/zinad.mp4)
+[![Zinad video: press to download it](docs/video.webp)](https://github.com/itsjustVi/zinad/raw/main/docs/zinad.mp4)
 
-Press it to watch the whole video, with sound.
+Press it to download the whole video, with sound (9 MB).
 
 ## How it looks
 
