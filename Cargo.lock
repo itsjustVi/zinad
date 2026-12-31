@@ -1041,7 +1041,7 @@ dependencies = [
 
 [[package]]
 name = "zinad"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gtk4",
  "image",

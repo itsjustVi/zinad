@@ -1,6 +1,6 @@
 [package]
 name = "zinad"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 description = "Switch Steam launch options on and off, in English and Arabic"
 license = "MIT"

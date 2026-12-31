@@ -1,4 +1,5 @@
 //! The selected game's art behind the whole window, and the colour the app takes from it.
+use crate::themes::{self, Theme};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
@@ -21,8 +22,13 @@ pub struct Art {
 
 #[derive(Clone)]
 struct Layer {
-    art: gdk::Texture,
+    /// A theme's scene is there even for a game without art.
+    art: Option<gdk::Texture>,
     glow: gdk::Texture,
+    /// How strongly the art shows.
+    shown: f64,
+    /// Shades the top, under the search box.
+    ground: gdk::RGBA,
 }
 
 fn open(path: &Path) -> Option<DynamicImage> {
@@ -43,13 +49,28 @@ pub fn load_image(path: PathBuf, w: u32, h: u32) -> Option<gdk::Texture> {
 
 impl Art {
     /// Slow enough to belong on a background thread.
-    pub fn load(hero: Option<PathBuf>, logo: Option<PathBuf>, dark: bool) -> Art {
+    pub fn load(hero: Option<PathBuf>, logo: Option<PathBuf>, dark: bool, theme: Theme) -> Art {
         let mut art = Art { layer: None, logo: logo.filter(|_| dark).and_then(|p| read_logo(&p)), hue: EMBER };
-        let Some(img) = hero.and_then(|p| open(&p)) else { return art };
-        let img = if img.width() > 1600 { img.thumbnail(1600, 1000) } else { img }.into_rgba8();
+        let paint = theme.paint();
+        let scene = if theme == Theme::Zinad { None } else { themes::scene(theme) };
+        let shown = paint.as_ref().map_or(if dark { 0.95 } else { 0.4 }, |p| p.shown);
+        let ground = match theme {
+            Theme::Zinad if dark => gdk::RGBA::new(0.04, 0.05, 0.06, 1.0),
+            Theme::Zinad => gdk::RGBA::new(0.97, 0.97, 0.98, 1.0),
+            t => t.ground(dark),
+        };
+        let Some(img) = hero.and_then(|p| open(&p)) else {
+            art.layer = scene.map(|glow| Layer { art: None, glow, shown, ground });
+            return art;
+        };
+        let mut img = if img.width() > 1600 { img.thumbnail(1600, 1000) } else { img }.into_rgba8();
         let small = imageops::thumbnail(&img, 96, 32);
         art.hue = main_hue(&small).unwrap_or(EMBER);
-        art.layer = Some(Layer { glow: glow(&small, dark), art: fade(img) });
+        if let Some(p) = paint {
+            themes::tint(&mut img, p.tones);
+        }
+        let glow = scene.unwrap_or_else(|| glow(&small, dark));
+        art.layer = Some(Layer { glow, art: Some(fade(img)), shown, ground });
         art
     }
 }
@@ -202,19 +223,31 @@ mod imp {
                 let layer = layer.borrow();
                 let Some(l) = layer.as_ref().filter(|_| part > 0.0) else { continue };
                 s.push_opacity(part);
-                s.append_scaled_texture(&l.glow, gsk::ScalingFilter::Linear, &graphene::Rect::new(0.0, 0.0, w, h));
+                // Scenes keep their shape and fill the window; the plain glow has none to keep.
+                let (sw, sh) = (l.glow.width() as f32, l.glow.height() as f32);
+                let zoom = (w / sw).max(h / sh);
+                let area = if sw > 200.0 {
+                    graphene::Rect::new((w - sw * zoom) / 2.0, h - sh * zoom, sw * zoom, sh * zoom)
+                } else {
+                    graphene::Rect::new(0.0, 0.0, w, h)
+                };
+                s.append_scaled_texture(&l.glow, gsk::ScalingFilter::Linear, &area);
                 s.pop();
+                let Some(art) = &l.art else { continue };
                 // As wide as the window, and never so flat that the title covers it.
-                let ratio = l.art.width() as f32 / l.art.height() as f32;
+                let ratio = art.width() as f32 / art.height() as f32;
                 let tall = (w / ratio).max(440.0);
                 let area = graphene::Rect::new((w - tall * ratio) / 2.0, 0.0, tall * ratio, tall);
-                let shown = if adw::StyleManager::default().is_dark() { 0.95 } else { 0.4 };
-                s.push_opacity(part * shown * (1.0 - 0.85 * self.dim.get()));
-                s.append_scaled_texture(&l.art, gsk::ScalingFilter::Linear, &area);
+                s.push_opacity(part * l.shown * (1.0 - 0.85 * self.dim.get()));
+                s.append_scaled_texture(art, gsk::ScalingFilter::Linear, &area);
                 s.pop();
             }
             // Keeps the search box and window buttons readable on bright art.
-            let shade = |a| if adw::StyleManager::default().is_dark() { gdk::RGBA::new(0.04, 0.05, 0.06, a) } else { gdk::RGBA::new(0.97, 0.97, 0.98, a) };
+            let ground = self.now.borrow().as_ref().map_or_else(
+                || themes::current().ground(adw::StyleManager::default().is_dark()),
+                |l| l.ground,
+            );
+            let shade = |a| gdk::RGBA::new(ground.red(), ground.green(), ground.blue(), a);
             s.append_linear_gradient(
                 &graphene::Rect::new(0.0, 0.0, w, 120.0),
                 &graphene::Point::new(0.0, 0.0),

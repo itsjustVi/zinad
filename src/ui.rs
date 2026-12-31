@@ -1,9 +1,11 @@
+use crate::appid;
 use crate::backdrop::{self, Art, Backdrop, load_image};
 use crate::launch::Line;
 use crate::options::{Cat, Gpu, Kind, OPTIONS, Opt, Plat, fold};
 use crate::protondb::{self, Rating};
 use crate::saves;
 use crate::steam::{Changes, Game, Saved, Steam, StopError, is_native_tool, playing, tool_title};
+use crate::themes::{self, Theme};
 use crate::tiles::Tiles;
 use adw::prelude::*;
 use gtk::{Align, gdk, gio, glib};
@@ -44,6 +46,16 @@ struct Row {
     drop: Option<(gtk::DropDown, gtk::StringList)>,
     /// Values behind the drop-down entries.
     vals: RefCell<Vec<String>>,
+}
+
+/// The tile next to Fix.so. For Proton games it is not a launch option, see appid.rs.
+struct AppIdTile {
+    row: gtk::Box,
+    switch: gtk::Switch,
+    entry: gtk::Entry,
+    about: gtk::Label,
+    note: gtk::Label,
+    hay: String,
 }
 
 struct Section {
@@ -106,6 +118,7 @@ struct Ui {
     search: gtk::SearchEntry,
     chips: Vec<(Filter, gtk::ToggleButton)>,
     rows: Vec<Row>,
+    app_id: AppIdTile,
     sections: Vec<Section>,
     empty: adw::StatusPage,
     scroll: gtk::ScrolledWindow,
@@ -131,6 +144,8 @@ pub struct App {
     tools: Vec<String>,
     /// The selected game, if it loads a fix.so that isn't there.
     no_fix: Cell<Option<u32>>,
+    /// Games that use another App ID than their own.
+    app_ids: RefCell<HashMap<u32, u32>>,
     /// The last copy to other games, until it is saved.
     copied: RefCell<Vec<Copied>>,
     /// Ratings seen since the app opened.
@@ -273,6 +288,33 @@ fn enter(w: &impl IsA<gtk::Widget>) {
     w.add_css_class(new);
 }
 
+/// A click anywhere on the tile flips its switch.
+fn flip_on_click(tile: &gtk::Box, switch: &gtk::Switch) {
+    let click = gtk::GestureClick::new();
+    click.connect_released({
+        let switch = switch.clone();
+        move |g, _, x, y| {
+            let hit = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT));
+            let own = hit.is_none_or(|w| {
+                w == switch || w.is_ancestor(&switch)
+                    || w.ancestor(gtk::DropDown::static_type()).is_some()
+                    || w.ancestor(gtk::Entry::static_type()).is_some()
+            });
+            if !own && switch.is_sensitive() {
+                switch.set_active(!switch.is_active());
+            }
+        }
+    });
+    tile.add_controller(click);
+}
+
+/// Kick the tile back, like a trigger.
+fn fire(tile: &gtk::Box) {
+    tile.add_css_class("fired");
+    let tile = tile.clone();
+    glib::timeout_add_local_once(Duration::from_millis(450), move || tile.remove_css_class("fired"));
+}
+
 /// Quiet the part of the command that is always the same.
 fn command_look(text: &str) -> gtk::pango::AttrList {
     let list = no_hyphens();
@@ -347,6 +389,7 @@ impl App {
             gpu: detect_gpu(),
             scripts: Default::default(),
             no_fix: Default::default(),
+            app_ids: Default::default(),
             copied: Default::default(),
             ratings: Default::default(),
             play_next: Default::default(),
@@ -484,7 +527,12 @@ impl App {
         let foot = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical).spacing(6).css_classes(["foot"]).build();
         foot.append(&status_bar);
-        foot.append(&label(self.t("Made By Vi", "من صنع Vi"), &["credit"]));
+        let credit = label(self.t("Made By Vi", "من صنع Vi"), &["credit"]);
+        credit.set_hexpand(true);
+        let last = gtk::Box::builder().spacing(8).build();
+        last.append(&credit);
+        last.append(&self.build_themes());
+        foot.append(&last);
 
         let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
         side.append(&game_search);
@@ -690,6 +738,7 @@ impl App {
         let list = gtk::Box::new(gtk::Orientation::Vertical, 26);
         let mut rows = Vec::new();
         let mut sections = Vec::new();
+        let app_id = self.build_app_id();
         for cat in Cat::ALL {
             let (en, ar) = cat.name();
             let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -699,6 +748,9 @@ impl App {
                 let row = self.build_row(opt, rows.len());
                 group.append(&row.row);
                 rows.push(row);
+            }
+            if cat == Cat::FixSo {
+                group.append(&app_id.row);
             }
             root.append(&group);
             list.append(&root);
@@ -765,7 +817,7 @@ impl App {
         *self.ui.borrow_mut() = Some(Rc::new(Ui {
             games: games.clone(), game_info, game_names, dot, status, banner, toasts: toasts.clone(),
             mark, page, list, logo, logo_box, title, badge, play, rating, gem, rating_text, proton, proton_drop, proton_model, proton_about,
-            proton_restore, proton_clear, line: command, entry, edit, copy_to, saved, fix, search, chips, rows,
+            proton_restore, proton_clear, line: command, entry, edit, copy_to, saved, fix, search, chips, rows, app_id,
             sections, empty, scroll,
         }));
 
@@ -860,22 +912,105 @@ impl App {
             tile.append(&d);
             (d, model)
         });
-        // A click anywhere on the tile flips its switch.
-        let click = gtk::GestureClick::new();
-        click.connect_released({
-            let switch = switch.clone();
-            move |g, _, x, y| {
-                let hit = g.widget().and_then(|w| w.pick(x, y, gtk::PickFlags::DEFAULT));
-                let own = hit.is_none_or(|w| {
-                    w == switch || w.is_ancestor(&switch) || w.ancestor(gtk::DropDown::static_type()).is_some()
-                });
-                if !own && switch.is_sensitive() {
-                    switch.set_active(!switch.is_active());
+        flip_on_click(&tile, &switch);
+        Row { opt, hay: opt.haystack(), row: tile, switch, cmd, note, drop, vals: RefCell::new(vals) }
+    }
+
+    /// The button that opens the list of themes.
+    fn build_themes(self: &Rc<Self>) -> gtk::MenuButton {
+        let face = gtk::Box::builder().spacing(8).build();
+        face.append(&gtk::Box::builder().css_classes(["swatch"]).valign(Align::Center).build());
+        face.append(&gtk::Label::new(Some(self.t("Theme", "المظهر"))));
+        let grid = gtk::Grid::builder().row_spacing(4).column_spacing(4).build();
+        let pop = gtk::Popover::builder().child(&grid).css_classes(["themes"]).build();
+        let open = gtk::MenuButton::builder()
+            .child(&face).popover(&pop).direction(gtk::ArrowType::Up).css_classes(["flat", "theme-button"]).build();
+        let mut first: Option<gtk::ToggleButton> = None;
+        for (i, theme) in Theme::ALL.into_iter().enumerate() {
+            let (en, ar) = theme.name();
+            let picture = gtk::Picture::builder()
+                .width_request(150).height_request(88).overflow(gtk::Overflow::Hidden)
+                .css_classes(["preview"]).build();
+            let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+            body.append(&picture);
+            body.append(&gtk::Label::builder().label(self.t(en, ar)).css_classes(["name"]).build());
+            let (en, ar) = theme.about();
+            let card = gtk::ToggleButton::builder()
+                .child(&body).tooltip_text(self.t(en, ar)).active(theme == themes::current())
+                .css_classes(["flat", "theme-card"]).build();
+            card.set_group(first.as_ref());
+            first.get_or_insert_with(|| card.clone());
+            card.connect_toggled({
+                let app = self.clone();
+                move |b| {
+                    if b.is_active() && theme != themes::current() {
+                        themes::pick(theme);
+                        app.show_art();
+                    }
+                }
+            });
+            grid.attach(&card, i as i32 % 2, i as i32 / 2, 1, 1);
+            // Drawn when the list is first opened, so the app starts as fast as before.
+            pop.connect_show(move |_| {
+                if picture.paintable().is_none() {
+                    let picture = picture.clone();
+                    background(move || themes::preview(theme), move |t| picture.set_paintable(t.as_ref()));
+                }
+            });
+        }
+        open
+    }
+
+    fn build_app_id(self: &Rc<Self>) -> AppIdTile {
+        let name = label("App ID", &["cmd"]);
+        name.set_hexpand(true);
+        let about = label("", &["about"]);
+        about.set_wrap(true);
+        let note = label("", &["note"]);
+        note.set_wrap(true);
+        let switch = gtk::Switch::builder().valign(Align::Center).build();
+        switch.update_relation(&[
+            gtk::accessible::Relation::LabelledBy(&[name.upcast_ref()]),
+            gtk::accessible::Relation::DescribedBy(&[about.upcast_ref()]),
+        ]);
+        switch.connect_active_notify({
+            let app = self.clone();
+            move |s| {
+                if !app.quiet.get() {
+                    app.toggle_app_id(s.is_active());
                 }
             }
         });
-        tile.add_controller(click);
-        Row { opt, hay: opt.haystack(), row: tile, switch, cmd, note, drop, vals: RefCell::new(vals) }
+        let entry = gtk::Entry::builder()
+            .text(appid::DEFAULT.to_string()).input_purpose(gtk::InputPurpose::Digits)
+            .max_length(10).width_chars(10).max_width_chars(10)
+            .halign(Align::Start).css_classes(["number"]).build();
+        entry.set_direction(gtk::TextDirection::Ltr);
+        entry.update_property(&[gtk::accessible::Property::Label(self.t("App ID to use", "رقم App ID المستخدم"))]);
+        entry.connect_changed({
+            let app = self.clone();
+            move |_| {
+                if !app.quiet.get() {
+                    app.app_id_typed(700);
+                }
+            }
+        });
+        entry.connect_activate({
+            let app = self.clone();
+            move |_| app.app_id_typed(0)
+        });
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        top.append(&name);
+        top.append(&switch);
+        let row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["tile"]).build();
+        row.append(&top);
+        row.append(&about);
+        row.append(&note);
+        row.append(&entry);
+        flip_on_click(&row, &switch);
+        let hay = fold("App ID appid gameid game id SteamAppId steam_appid 480 spacewar test Fix.so رقم اللعبة ايدي معرف تجربة اختبار");
+        AppIdTile { row, switch, entry, about, note, hay }
     }
 
     fn load_covers(self: &Rc<Self>) {
@@ -935,6 +1070,7 @@ impl App {
                 }
             }
         });
+        self.quietly(|| ui.app_id.entry.set_text(&appid::DEFAULT.to_string()));
         self.refresh();
         if ui.chips.iter().any(|(_, c)| c.is_active() && !c.get_visible()) {
             ui.chips[0].1.set_active(true);
@@ -1007,13 +1143,19 @@ impl App {
         };
         let dark = adw::StyleManager::default().is_dark();
         let app = self.clone();
-        background(move || Art::load(hero, logo, dark), move |art| {
+        let theme = themes::current();
+        background(move || Art::load(hero, logo, dark, theme), move |art| {
+            if theme != themes::current() || dark != adw::StyleManager::default().is_dark() {
+                return;
+            }
             if app.games.borrow().get(app.sel.get()).is_none_or(|g| g.id != id) {
                 return;
             }
             app.backdrop.show(&art);
-            let color = backdrop::accent(art.hue, dark);
-            let on = if dark { "#0b0c0e" } else { "#ffffff" };
+            let (color, on) = match theme.paint() {
+                Some(p) => (p.accent[0].to_owned(), p.ink),
+                None => (backdrop::accent(art.hue, dark), if dark { "#0b0c0e" } else { "#ffffff" }),
+            };
             app.accent.load_from_string(&format!(
                 ":root {{ --accent-bg-color: {color}; --accent-color: {color}; --accent-fg-color: {on}; }}"
             ));
@@ -1127,7 +1269,7 @@ impl App {
             });
             ui.line.set_css_classes(&[if g.options.is_empty() { "dim-label" } else { "cmdline" }]);
             ui.fix.set_visible(line.is_broken());
-            ui.copy_to.set_visible(self.count_on(g) > 0);
+            ui.copy_to.set_visible(OPTIONS.iter().any(|o| line.get(&o.kind).is_some()));
             for r in &ui.rows {
                 let val = line.get(&r.opt.kind);
                 r.switch.set_active(val.is_some());
@@ -1164,6 +1306,7 @@ impl App {
                 r.note.set_visible(!note.is_empty());
                 r.note.set_text(&note);
             }
+            self.show_app_id(g);
             let native = self.t("Linux native", "نسخة لينكس");
             ui.badge.set_text(native);
             ui.badge.set_visible(g.tool.is_none());
@@ -1179,6 +1322,40 @@ impl App {
             });
         }
         self.name_chips(g);
+    }
+
+    fn show_app_id(&self, g: &Game) {
+        let ui = self.ui();
+        let tile = &ui.app_id;
+        let set = self.app_id_of(g);
+        tile.switch.set_active(set.is_some());
+        if set.is_some() { tile.row.add_css_class("on") } else { tile.row.remove_css_class("on") }
+        // Leave the text alone while it is being typed.
+        if let Some(id) = set.filter(|id| appid::parse(&tile.entry.text()) != Some(*id)) {
+            tile.entry.set_text(&id.to_string());
+        }
+        tile.entry.remove_css_class("wrong");
+        tile.about.set_text(&match self.lang.get() {
+            Lang::En => format!(
+                "Steam sees this game under another number, for testing. 480 is Spacewar, Valve's test game. Achievements don't count meanwhile. Turning it off brings back the game's own ID, {}.",
+                g.id
+            ),
+            Lang::Ar => format!(
+                "يظهر Steam اللعبة برقم آخر، للتجربة. الرقم 480 هو Spacewar، لعبة Valve التجريبية. الإنجازات لا تُحسب أثناء ذلك. عند إيقافه يرجع رقم اللعبة الأصلي {}.",
+                g.id
+            ),
+        });
+        // A Linux game gets it as a launch option, which always works.
+        let note = if g.tool.is_some() && !self.steam.can_set_app_id(g.id) {
+            self.t("Start the game once first, so Proton makes its folder.",
+                "شغّل اللعبة مرة واحدة أولًا حتى ينشئ Proton مجلدها.")
+        } else {
+            ""
+        };
+        tile.note.set_text(note);
+        tile.note.set_visible(!note.is_empty());
+        tile.switch.set_sensitive(note.is_empty() || set.is_some());
+        tile.entry.set_visible(note.is_empty() || set.is_some());
     }
 
     fn show_command(&self, r: &Row) {
@@ -1202,6 +1379,7 @@ impl App {
     fn count_on(&self, g: &Game) -> usize {
         let line = Line::parse(&g.options);
         OPTIONS.iter().filter(|o| line.get(&o.kind).is_some()).count()
+            + usize::from(self.app_id_of(g).is_some())
     }
 
     fn name_chips(&self, g: &Game) {
@@ -1209,12 +1387,13 @@ impl App {
         for (f, chip) in &ui.chips {
             let with = |name: &str, n: usize| format!("{name} {n}");
             if let Filter::Cat(c) = f {
-                chip.set_visible(OPTIONS.iter().any(|o| o.cat == *c && Self::applies(g, o)));
+                // Fix.so always has the App ID tile.
+                chip.set_visible(*c == Cat::FixSo || OPTIONS.iter().any(|o| o.cat == *c && Self::applies(g, o)));
             }
             chip.set_label(&match f {
                 Filter::Popular => self.t("Popular", "الأشهر").to_owned(),
                 Filter::On => with(self.t("On", "المفعّلة"), self.count_on(g)),
-                Filter::All => with(self.t("All", "الكل"), OPTIONS.iter().filter(|o| Self::applies(g, o)).count()),
+                Filter::All => with(self.t("All", "الكل"), 1 + OPTIONS.iter().filter(|o| Self::applies(g, o)).count()),
                 Filter::Cat(c) => self.t(c.name().0, c.name().1).to_owned(),
             });
         }
@@ -1249,6 +1428,19 @@ impl App {
             if show && !shown.contains(&r.opt.cat) {
                 shown.push(r.opt.cat);
             }
+        }
+        let show = if !words.is_empty() {
+            words.iter().all(|w| ui.app_id.hay.contains(w))
+        } else {
+            match filter {
+                Filter::Popular | Filter::All | Filter::Cat(Cat::FixSo) => true,
+                Filter::On => self.app_id_of(g).is_some(),
+                Filter::Cat(_) => false,
+            }
+        };
+        ui.app_id.row.set_visible(show);
+        if show && !shown.contains(&Cat::FixSo) {
+            shown.push(Cat::FixSo);
         }
         for s in &ui.sections {
             s.root.set_visible(shown.contains(&s.cat));
@@ -1302,10 +1494,61 @@ impl App {
         line.set(&r.opt.kind, on.then_some(val.as_str()));
         self.edited(line.to_string(), 150);
         if on {
-            r.row.add_css_class("fired");
-            let row = r.row.clone();
-            glib::timeout_add_local_once(Duration::from_millis(450), move || row.remove_css_class("fired"));
+            fire(&r.row);
         }
+    }
+
+    fn toggle_app_id(self: &Rc<Self>, on: bool) {
+        let ui = self.ui();
+        let id = on.then(|| appid::parse(&ui.app_id.entry.text()).unwrap_or(appid::DEFAULT));
+        if self.set_app_id(id, 150) && on {
+            fire(&ui.app_id.row);
+        }
+    }
+
+    /// The number was changed. It only counts once it is a real one.
+    fn app_id_typed(self: &Rc<Self>, delay: u64) {
+        let ui = self.ui();
+        let tile = &ui.app_id;
+        let typed = appid::parse(&tile.entry.text());
+        if typed.is_none() { tile.entry.add_css_class("wrong") } else { tile.entry.remove_css_class("wrong") }
+        if tile.switch.is_active() && typed.is_some() {
+            self.set_app_id(typed, delay);
+        }
+    }
+
+    /// Use another App ID for the selected game, or its own again.
+    fn set_app_id(self: &Rc<Self>, id: Option<u32>, delay: u64) -> bool {
+        let Some(g) = self.games.borrow().get(self.sel.get()).cloned() else { return false };
+        let registry = g.tool.is_some() && self.steam.can_set_app_id(g.id);
+        // Only one place may hold it, or turning it off would leave the other.
+        let options = appid::with_options(&g.options, id.filter(|_| !registry));
+        if registry && self.app_ids.borrow().get(&g.id).copied() != id {
+            if playing(g.id) {
+                // Wine would put its own copy back when the game closes.
+                self.toast(self.t("Close the game first.", "أغلق اللعبة أولًا."));
+                self.refresh();
+                return false;
+            }
+            match id {
+                Some(id) => self.app_ids.borrow_mut().insert(g.id, id),
+                None => self.app_ids.borrow_mut().remove(&g.id),
+            };
+            self.pending.borrow_mut().app_ids.insert(g.id, id);
+        }
+        if appid::in_options(&g.options) != appid::in_options(&options) {
+            self.edited(options, delay);
+        } else {
+            self.refresh();
+            self.save_in(delay);
+        }
+        true
+    }
+
+    /// The App ID this game uses instead of its own.
+    fn app_id_of(&self, g: &Game) -> Option<u32> {
+        let kept = self.app_ids.borrow().get(&g.id).copied().filter(|_| g.tool.is_some());
+        kept.or_else(|| appid::in_options(&g.options))
     }
 
     fn value_picked(self: &Rc<Self>, index: usize) {
@@ -1664,6 +1907,8 @@ impl App {
             background(move || steam.restore(id, &b), move |r| match r {
                 Ok(()) => {
                     app.refresh();
+                    // The backup has the App ID of its own time.
+                    app.sync();
                     app.toast(app.t("Saves restored", "تم استرجاع ملفات الحفظ"));
                 }
                 Err(e) => app.toast(&format!("{} {e}", app.t("Couldn't restore:", "تعذّر الاسترجاع:"))),
@@ -1755,6 +2000,10 @@ impl App {
             self.pending.borrow_mut().options.insert(game.id, options);
         }
         self.refresh();
+        self.save_in(delay);
+    }
+
+    fn save_in(self: &Rc<Self>, delay: u64) {
         if let Some(t) = self.timer.take() {
             t.remove();
         }
@@ -1855,6 +2104,7 @@ impl App {
             app.saving.set(false);
             match result {
                 Ok(Saved::SteamBusy) => {
+                    app.pending.borrow_mut().forget_app_ids(&changes);
                     app.ui().saved.set_text(app.t("Not saved yet", "لم يُحفظ بعد"));
                     app.show_status(Status::Busy);
                     if let Some(id) = app.play_next.take() {
@@ -1877,7 +2127,11 @@ impl App {
                         // A new backup may have appeared.
                         app.refresh();
                     }
-                    app.show_status(if s == Saved::Live { Status::Live } else { Status::Closed });
+                    app.show_status(match s {
+                        Saved::Live => Status::Live,
+                        Saved::Game => app.status.get(),
+                        _ => Status::Closed,
+                    });
                     // Something changed again while we were saving.
                     if app.timer.borrow().is_none() {
                         app.save();
@@ -1894,10 +2148,11 @@ impl App {
                     app.ui().saved.set_text(app.t("Not saved", "لم يُحفظ"));
                     app.toast(&format!("{} {e}", app.t("Couldn't save:", "تعذّر الحفظ:")));
                     let fix = changes.options.values().any(|o| crate::fix::is_on(o));
-                    if fix || !changes.tools.is_empty() {
+                    if fix || !changes.tools.is_empty() || !changes.app_ids.is_empty() {
                         // Show what is really set, not what failed.
                         let mut pending = app.pending.borrow_mut();
                         pending.tools.clear();
+                        pending.app_ids.clear();
                         if fix {
                             pending.options.clear();
                         }
@@ -1924,14 +2179,14 @@ impl App {
                     (None, true) => Status::Busy,
                     (None, false) => Status::Closed,
                 };
-                (live, steam.games(), status)
+                (live, steam.games(), steam.app_ids(&ids), status)
             },
-            move |(live, disk, status)| {
+            move |(live, disk, app_ids, status)| {
                 app.show_status(status);
                 if !app.pending.borrow().is_empty() || app.saving.get() {
                     return;
                 }
-                let mut changed = false;
+                let mut changed = app.app_ids.replace(app_ids.clone()) != app_ids;
                 for g in app.games.borrow_mut().iter_mut() {
                     let (options, tool) = if let Some(d) = live.as_ref().and_then(|l| l.get(&g.id)) {
                         let tool = (!is_native_tool(&d.tool)).then(|| d.tool.clone());
@@ -1962,7 +2217,7 @@ impl App {
         }
         // The last toggle may still be waiting for its timer: store it now.
         match self.steam.save(&changes) {
-            Ok(Saved::Live | Saved::File) => glib::Propagation::Proceed,
+            Ok(Saved::Live | Saved::File | Saved::Game) => glib::Propagation::Proceed,
             Ok(Saved::SteamBusy) => {
                 self.ask_restart(true);
                 glib::Propagation::Stop

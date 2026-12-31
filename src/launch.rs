@@ -158,12 +158,12 @@ impl Line {
         s + self.pre[s..].iter().take_while(|t| env(t).is_some()).count()
     }
 
-    fn get_env(&self, key: &str) -> Option<&str> {
+    pub fn get_env(&self, key: &str) -> Option<&str> {
         // The last assignment wins, as in a shell.
         self.pre.iter().rev().filter_map(|t| env(t)).find(|(k, _)| *k == key).map(|(_, v)| unquote(v))
     }
 
-    fn set_env(&mut self, key: &str, val: Option<&str>) {
+    pub fn set_env(&mut self, key: &str, val: Option<&str>) {
         let hits: Vec<usize> = (0..self.pre.len())
             .filter(|&i| env(&self.pre[i]).is_some_and(|(k, _)| k == key))
             .collect();

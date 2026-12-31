@@ -1,6 +1,6 @@
 #!/bin/sh
 # Offscreen interface test against a throwaway copy of the Steam config.
-# Usage: tests/ui.sh <walkthrough|light_and_narrow|proton_change|fix_so|copy_options> [folder for screenshots]
+# Usage: tests/ui.sh <walkthrough|light_and_narrow|proton_change|fix_so|copy_options|app_id|themes> [folder for screenshots]
 set -eu
 cd "$(dirname "$0")/.."
 real=$(readlink -f "$HOME/.steam/steam")

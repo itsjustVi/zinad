@@ -24,6 +24,20 @@ The window takes its art and colour from the game you pick. Whatever is on light
 | ![Risk of Rain 2 with the FPS overlay on](docs/risk.webp) | ![Project Zomboid, a native Linux game](docs/native.webp) |
 | ![Cyberpunk 2077, in Arabic](docs/arabic.webp) | ![Kingdom Hearts, in light mode](docs/light.webp) |
 
+## Themes
+
+**Theme**, at the bottom of the game list, changes the look right away:
+
+- **Zinad**: the usual one, coloured by the game you pick. Follows your light or dark setting.
+- **Neon**, **Aurora**, **Desert** and **Sakura**: each has its own scene and colours, and repaints the
+  game's art to match.
+- **Black**: pure black, for OLED screens, still coloured by the game.
+
+| | |
+|---|---|
+| ![The Neon theme](docs/neon.webp) | ![The Aurora theme](docs/aurora.webp) |
+| ![The Desert theme](docs/desert.webp) | ![The Sakura theme](docs/sakura.webp) |
+
 ## Fast
 
 Made in Rust.
@@ -103,6 +117,24 @@ folder and adds `LD_AUDIT=./fix.so`. Some games start in a folder inside their m
 reads from Steam's log after the first start; those get a copy in both. Turning it off deletes only
 the copies Zinad made. A `fix.so` you put there yourself is never replaced or deleted.
 
+## App ID
+
+![The App ID switch next to Fix.so, turned on](docs/appid.webp)
+
+> [!CAUTION]
+> **Don't use it in any game with anti-cheat.**
+
+The switch next to Fix.so makes Steam see a game under another App ID, for testing. It starts
+with 480, which is Spacewar, Valve's test game; type any other number in the box. Turning it off
+brings back the game's own ID.
+
+- **Proton games** need no launch option. The number is kept as `SteamAppId` in the game's own registry
+  (`user.reg`), and turning it off takes that one line out again. Close the game before changing it,
+  and start a new game once first so Proton makes its folder.
+- **Native Linux games** have no such place, so the switch adds `SteamAppId=480` to their launch options
+  and takes it out again.
+- Achievements of the real game don't count while it is on.
+
 ## Credits
 - [yesyes0649](https://github.com/yesyes0649): for steamnetsock-patch
 
@@ -117,4 +149,6 @@ Add one entry to `OPTIONS` in `src/options.rs`.
     tests/ui.sh light_and_narrow
     tests/ui.sh copy_options         # copying options between games, and undo
     tests/ui.sh fix_so               # copying and removing, with a stand-in file
+    tests/ui.sh app_id               # another App ID, on a made-up registry
+    tests/ui.sh themes               # every theme, and the list to pick from
     tests/ui.sh proton_change        # version picker, backups and restore, on made-up saves

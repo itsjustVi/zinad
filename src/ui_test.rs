@@ -70,7 +70,7 @@ fn walkthrough() {
     assert!(std::env::var_os("ZINAD_STEAM_ROOT").is_some(), "never run against the real Steam");
     let gtk_app = adw::Application::builder()
         .application_id("io.github.zinad.Test").flags(gio::ApplicationFlags::NON_UNIQUE).build();
-    gtk_app.connect_startup(|_| crate::load_css());
+    gtk_app.connect_startup(|_| crate::themes::start());
     gtk_app.register(gio::Cancellable::NONE).unwrap();
     gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
@@ -215,7 +215,7 @@ fn light_and_narrow() {
     assert!(std::env::var_os("ZINAD_STEAM_ROOT").is_some());
     let gtk_app = adw::Application::builder()
         .application_id("io.github.zinad.Test2").flags(gio::ApplicationFlags::NON_UNIQUE).build();
-    gtk_app.connect_startup(|_| crate::load_css());
+    gtk_app.connect_startup(|_| crate::themes::start());
     gtk_app.register(gio::Cancellable::NONE).unwrap();
     gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
@@ -254,7 +254,7 @@ fn proton_change() {
     assert!(std::env::var_os("XDG_DATA_HOME").is_some_and(|d| !PathBuf::from(d).starts_with(glib::home_dir())));
     let gtk_app = adw::Application::builder()
         .application_id("io.github.zinad.Test3").flags(gio::ApplicationFlags::NON_UNIQUE).build();
-    gtk_app.connect_startup(|_| crate::load_css());
+    gtk_app.connect_startup(|_| crate::themes::start());
     gtk_app.register(gio::Cancellable::NONE).unwrap();
     gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
@@ -358,7 +358,7 @@ fn fix_so() {
     assert!(!data.starts_with(glib::home_dir()) && !root.starts_with(glib::home_dir()));
     let gtk_app = adw::Application::builder()
         .application_id("io.github.zinad.Test4").flags(gio::ApplicationFlags::NON_UNIQUE).build();
-    gtk_app.connect_startup(|_| crate::load_css());
+    gtk_app.connect_startup(|_| crate::themes::start());
     gtk_app.register(gio::Cancellable::NONE).unwrap();
     gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
@@ -458,7 +458,7 @@ fn copy_options() {
     assert!(std::env::var_os("XDG_DATA_HOME").is_some_and(|d| !PathBuf::from(d).starts_with(glib::home_dir())));
     let gtk_app = adw::Application::builder()
         .application_id("io.github.zinad.Test5").flags(gio::ApplicationFlags::NON_UNIQUE).build();
-    gtk_app.connect_startup(|_| crate::load_css());
+    gtk_app.connect_startup(|_| crate::themes::start());
     gtk_app.register(gio::Cancellable::NONE).unwrap();
     gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
     adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
@@ -580,4 +580,190 @@ fn copy_options() {
     pick(&d, "Cuphead");
     shot_dialog(&d, "c2-ar");
     d.dialog.close();
+}
+
+#[test]
+#[ignore = "needs tests/ui.sh"]
+fn app_id() {
+    let root = PathBuf::from(std::env::var_os("ZINAD_STEAM_ROOT").expect("never run against the real Steam"));
+    assert!(!root.starts_with(glib::home_dir()));
+    // A registry like the one Proton makes.
+    let reg = root.join("steamapps/compatdata/1145360/pfx/user.reg");
+    let clean = "WINE REGISTRY Version 2\n\n[Environment] 1\n\"TEMP\"=\"C:\\\\Temp\"\n\n[Software\\\\Hades] 1\n\"Level\"=\"9\"\n";
+    std::fs::write(&reg, clean).unwrap();
+    let gtk_app = adw::Application::builder()
+        .application_id("io.github.zinad.Test6").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    gtk_app.connect_startup(|_| crate::themes::start());
+    gtk_app.register(gio::Cancellable::NONE).unwrap();
+    gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    let app = App::start(&gtk_app, Steam::find().unwrap(), Lang::En);
+    spin(700);
+    let ui = app.ui();
+    let tile = &ui.app_id;
+    let set = || appid::read(reg.parent().unwrap());
+
+    pick_game(&app, "Hades");
+    let options = stored(&app);
+    assert!(tile.row.is_visible() && tile.switch.is_sensitive() && !tile.switch.is_active());
+    assert_eq!(tile.entry.text(), "480");
+    shot(&app, "a1-off");
+
+    // On: 480, and nothing in the launch options.
+    let on_before = app.count_on(&app.games.borrow()[app.sel.get()].clone());
+    tile.switch.set_active(true);
+    spin(500);
+    assert_eq!(set(), Some(480));
+    assert_eq!(stored(&app), options);
+    assert_eq!(app.count_on(&app.games.borrow()[app.sel.get()].clone()), on_before + 1);
+    assert!(app.pending.borrow().is_empty() && app.status.get() == Status::Closed);
+    shot(&app, "a2-on");
+
+    // Another number counts once typed; half a number or none does not.
+    tile.entry.set_text("");
+    spin(900);
+    assert!(tile.entry.has_css_class("wrong"));
+    assert_eq!(set(), Some(480));
+    tile.entry.set_text("620");
+    assert!(!tile.entry.has_css_class("wrong"));
+    tile.entry.emit_activate();
+    spin(400);
+    assert_eq!(set(), Some(620));
+
+    // It is remembered per game, and other games start from 480.
+    pick_game(&app, "Risk of Rain 2");
+    assert!(!tile.switch.is_active());
+    assert_eq!(tile.entry.text(), "480");
+    pick_game(&app, "Hades");
+    assert!(tile.switch.is_active());
+    assert_eq!(tile.entry.text(), "620");
+
+    // Play stores a waiting change first.
+    tile.entry.set_text("730");
+    ui.play.emit_clicked();
+    spin(500);
+    assert_eq!(set(), Some(730));
+    assert_eq!(*app.started.borrow(), [1145360]);
+
+    // Off: the registry is as it was.
+    tile.switch.set_active(false);
+    spin(500);
+    assert_eq!(std::fs::read_to_string(&reg).unwrap(), clean);
+
+    // A native game gets it in its launch options, and only there.
+    pick_game(&app, "Project Zomboid");
+    app.edited("MANGOHUD=1 gamemoderun %command%".into(), 0);
+    spin(300);
+    assert!(tile.switch.is_sensitive() && !tile.switch.is_active() && !tile.note.is_visible());
+    tile.switch.set_active(true);
+    spin(500);
+    assert_eq!(stored(&app), "MANGOHUD=1 SteamAppId=480 gamemoderun %command%");
+    assert!(tile.switch.is_active() && app.app_ids.borrow().is_empty());
+    tile.entry.set_text("620");
+    tile.entry.emit_activate();
+    spin(400);
+    assert_eq!(stored(&app), "MANGOHUD=1 SteamAppId=620 gamemoderun %command%");
+    shot(&app, "a5-native");
+    tile.switch.set_active(false);
+    spin(400);
+    assert_eq!(stored(&app), "MANGOHUD=1 gamemoderun %command%");
+
+    // Typed by hand for a Proton game: shown, and gone when turned off.
+    pick_game(&app, "Hades");
+    app.edited(appid::with_options(&options, Some(480)), 0);
+    spin(300);
+    assert!(tile.switch.is_active());
+    tile.switch.set_active(false);
+    spin(400);
+    assert_eq!(stored(&app), options);
+    assert_eq!(std::fs::read_to_string(&reg).unwrap(), clean);
+
+    // One that Proton has not run yet.
+    pick_game(&app, "Cuphead");
+    assert!(!tile.switch.is_sensitive() && tile.note.is_visible() && !tile.entry.get_visible());
+    shot(&app, "a3-not-started");
+
+    // Closing right after a click must not lose it.
+    pick_game(&app, "Hades");
+    app.switch_language();
+    spin(300);
+    let ui = app.ui();
+    ui.app_id.switch.set_active(true);
+    shot(&app, "a4-ar");
+    app.window.close();
+    assert_eq!(set(), Some(480));
+}
+
+#[test]
+#[ignore = "needs tests/ui.sh"]
+fn themes() {
+    assert!(std::env::var_os("ZINAD_STEAM_ROOT").is_some(), "never run against the real Steam");
+    let gtk_app = adw::Application::builder()
+        .application_id("io.github.zinad.Test7").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    gtk_app.connect_startup(|_| crate::themes::start());
+    gtk_app.register(gio::Cancellable::NONE).unwrap();
+    gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
+    let file = glib::user_config_dir().join("zinad/theme");
+    assert!(!file.starts_with(glib::home_dir()));
+    assert!(themes::current() == Theme::Zinad && !file.exists());
+    let app = App::start(&gtk_app, Steam::find().unwrap(), Lang::En);
+    spin(900);
+    pick_game(&app, "Hades");
+    app.edited("MANGOHUD=1 gamemoderun %command%".into(), 0);
+    for t in Theme::ALL.into_iter().rev() {
+        themes::pick(t);
+        app.show_art();
+        spin(1500);
+        shot(&app, &format!("t-{t:?}"));
+        if let Some(p) = t.paint() {
+            assert!(app.accent.to_str().contains("--accent-bg-color") && !p.accent[0].is_empty());
+        }
+        app.ui().scroll.vadjustment().set_value(420.0);
+        spin(50);
+        shot(&app, &format!("t-{t:?}-down"));
+        app.ui().scroll.vadjustment().set_value(0.0);
+    }
+    // Picking from the list changes the look, and is remembered.
+    fn find(w: &gtk::Widget, class: &str, out: &mut Vec<gtk::Widget>) {
+        if w.has_css_class(class) {
+            out.push(w.clone());
+        }
+        let mut next = w.first_child();
+        while let Some(c) = next {
+            find(&c, class, out);
+            next = c.next_sibling();
+        }
+    }
+    let mut found = Vec::new();
+    find(app.window.upcast_ref(), "theme-button", &mut found);
+    let pop = found[0].downcast_ref::<gtk::MenuButton>().unwrap().popover().unwrap();
+    pop.set_visible(true);
+    spin(700);
+    let mut cards = Vec::new();
+    find(pop.upcast_ref(), "theme-card", &mut cards);
+    assert_eq!(cards.len(), Theme::ALL.len());
+    cards[3].downcast_ref::<gtk::ToggleButton>().unwrap().set_active(true);
+    spin(900);
+    assert!(themes::current() == Theme::Desert && adw::StyleManager::default().is_dark());
+    if let Some(dir) = std::env::var_os("ZINAD_SHOTS") {
+        let grid = pop.child().unwrap();
+        let w = grid.measure(gtk::Orientation::Horizontal, -1).1;
+        let h = grid.measure(gtk::Orientation::Vertical, w).1;
+        grid.allocate(w, h, -1, None);
+        let snap = gtk::Snapshot::new();
+        snap.append_color(&"#341738".parse().unwrap(), &gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+        cards.iter().for_each(|c| grid.snapshot_child(c, &snap));
+        let r = gtk::gsk::CairoRenderer::new();
+        r.realize(gdk::Surface::NONE).unwrap();
+        let area = gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32);
+        r.render_texture(snap.to_node().unwrap(), Some(&area)).save_to_png(PathBuf::from(dir).join("t-list.png")).unwrap();
+        r.unrealize();
+    }
+    pop.set_visible(false);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "desert");
+    if let Some(dir) = std::env::var_os("ZINAD_SHOTS") {
+        for t in Theme::ALL {
+            themes::preview(t).unwrap().save_to_png(PathBuf::from(&dir).join(format!("p-{t:?}.png"))).unwrap();
+        }
+    }
 }

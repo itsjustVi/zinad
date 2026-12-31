@@ -29,6 +29,19 @@ entry.search:focus-within { outline-color: alpha(currentColor, .3); }
 .foot .dot.busy { background: @warning_color; }
 .foot .credit { font-weight: 700; color: var(--accent-color); transition: color 450ms; }
 
+/* Themes */
+.theme-button > button { padding: 3px 11px; min-height: 24px; border-radius: 99px; font-weight: 600; background: var(--glass); }
+.theme-button > button:hover { background: var(--glass-up); }
+.swatch {
+  min-width: 13px; min-height: 13px; border-radius: 99px; background: var(--accent-bg-color);
+  box-shadow: 0 0 10px alpha(var(--accent-bg-color), .7); transition: background-color 450ms, box-shadow 450ms;
+}
+.themes > contents { border-radius: 24px; padding: 8px; }
+.theme-card { padding: 6px 6px 7px; border-radius: 18px; transition: background-color 180ms; }
+.theme-card .preview { border-radius: 13px; transition: transform 240ms cubic-bezier(.2, 1.4, .4, 1); }
+.theme-card:hover .preview { transform: scale(1.03); }
+.theme-card:checked { background: var(--accent-bg-color); color: var(--accent-fg-color); }
+
 /* A phone-width window slides pages over each other, so they can't be see-through */
 .narrow .game-page, .narrow .list-page {
   background: linear-gradient(to bottom, alpha(var(--accent-bg-color), .34), alpha(var(--accent-bg-color), .05) 420px), var(--window-bg-color);
@@ -78,6 +91,12 @@ entry.search:focus-within { outline-color: alpha(currentColor, .3); }
 .note { font-size: .88em; font-weight: 500; color: @warning_color; }
 .tile dropdown > button { background: alpha(currentColor, .1); border-radius: 99px; padding: 3px 13px; min-height: 24px; box-shadow: none; }
 .tile dropdown > button:hover { background: alpha(currentColor, .17); }
+
+.tile .number {
+  font-family: "JetBrains Mono", "Adwaita Mono", "Noto Sans Mono", monospace; font-weight: 700;
+  background: alpha(currentColor, .1); border-radius: 99px; padding: 0 13px; min-height: 30px; outline-color: alpha(currentColor, .4);
+}
+.tile .number.wrong { outline: 2px solid @error_color; }
 
 .opts > .tile.on, .opts > .tile.on:hover {
   background: var(--accent-bg-color); color: var(--accent-fg-color);

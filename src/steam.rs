@@ -1,6 +1,6 @@
 //! Finding Steam, its installed games, and saving launch options.
 
-use crate::{fix, live, saves, vdf};
+use crate::{appid, fix, live, saves, vdf};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,17 +33,25 @@ pub struct Steam {
 pub struct Changes {
     pub options: BTreeMap<u32, String>,
     pub tools: BTreeMap<u32, String>,
+    /// The App ID to use instead of the game's own, or None to go back.
+    pub app_ids: BTreeMap<u32, Option<u32>>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.options.is_empty() && self.tools.is_empty()
+        self.options.is_empty() && self.tools.is_empty() && self.app_ids.is_empty()
     }
 
     /// Drop everything that `sent` has stored, unless it changed again since.
     pub fn forget(&mut self, sent: &Changes) {
         self.options.retain(|id, v| sent.options.get(id) != Some(v));
         self.tools.retain(|id, v| sent.tools.get(id) != Some(v));
+        self.forget_app_ids(sent);
+    }
+
+    /// App IDs are stored even while Steam can't take the rest.
+    pub fn forget_app_ids(&mut self, sent: &Changes) {
+        self.app_ids.retain(|id, v| sent.app_ids.get(id) != Some(v));
     }
 }
 
@@ -53,6 +61,8 @@ pub enum Saved {
     Live,
     /// Written to the config file; Steam is closed.
     File,
+    /// Only the game's own folder changed, which Steam has no part in.
+    Game,
     /// Steam is running but unreachable. Writing now would be overwritten.
     SteamBusy,
 }
@@ -204,6 +214,10 @@ impl Steam {
         if changes.is_empty() {
             return Ok(Saved::File);
         }
+        self.write_app_ids(&changes.app_ids)?;
+        if changes.options.is_empty() && changes.tools.is_empty() {
+            return Ok(Saved::Game);
+        }
         if self.running() {
             let Ok(mut s) = live::Session::open() else {
                 return Ok(Saved::SteamBusy);
@@ -228,6 +242,7 @@ impl Steam {
     }
 
     fn write(&self, changes: &Changes) -> Result<(), String> {
+        self.write_app_ids(&changes.app_ids)?;
         self.place_fix(&changes.options)?;
         self.protect(&changes.tools)?;
         if !changes.tools.is_empty() {
@@ -248,6 +263,30 @@ impl Steam {
             Self::remove_fix(&changes.options);
         }
         Ok(())
+    }
+
+    fn write_app_ids(&self, app_ids: &BTreeMap<u32, Option<u32>>) -> Result<(), String> {
+        for (id, want) in app_ids {
+            let pfx = self.prefix(*id).ok_or("App ID: start the game once first")?;
+            if appid::read(&pfx) == *want {
+                continue;
+            }
+            if playing(*id) {
+                return Err("App ID: the game is running".into());
+            }
+            appid::write(&pfx, *want).map_err(|e| format!("App ID: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// The games that use another App ID than their own.
+    pub fn app_ids(&self, ids: &[u32]) -> HashMap<u32, u32> {
+        ids.iter().filter_map(|id| Some((*id, appid::read(&self.prefix(*id)?)?))).collect()
+    }
+
+    /// Whether the game has been started with Proton, so its App ID can change.
+    pub fn can_set_app_id(&self, id: u32) -> bool {
+        self.prefix(id).is_some_and(|p| appid::ready(&p))
     }
 
     /// Put fix.so into the games that load it. Runs before the options are
