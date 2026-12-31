@@ -496,7 +496,7 @@ impl App {
         // Game header
         let logo = gtk::Picture::new();
         let logo_box = adw::Clamp::builder().halign(Align::Start).child(&logo).visible(false).build();
-        let title = label("", &["title"]);
+        let title = label("", &["game-title"]);
         title.set_wrap(true);
         let badge = label("", &["badge"]);
 

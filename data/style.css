@@ -35,7 +35,8 @@ entry.search:focus-within { outline-color: alpha(currentColor, .3); }
 }
 
 /* Game header */
-.title { font-size: 2.9em; font-weight: 900; }
+/* Not "title": libadwaita uses that name inside its own rows and dialogs */
+.game-title { font-size: 2.9em; font-weight: 900; }
 .badge { font-weight: 600; opacity: .8; }
 .about { opacity: .72; }
 

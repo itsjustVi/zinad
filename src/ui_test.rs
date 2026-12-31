@@ -520,6 +520,11 @@ fn copy_options() {
     assert!(on.iter().any(|c| c == "LD_AUDIT=./fix.so") && on.iter().any(|c| c == "gamemoderun"));
     assert!(!on.iter().any(|c| c.contains("winmm") || c.contains("-dx11")), "{on:?}");
     assert!(!d.go.is_sensitive());
+    // The app's own styles must not leak into the rows.
+    for (_, r, _) in &d.games {
+        let height = r.measure(gtk::Orientation::Vertical, 440).0;
+        assert!(height < 100, "{}: {height} is too tall", r.title());
+    }
     pick(&d, "Cuphead");
     pick(&d, "Project Zomboid");
     assert_eq!(d.go.label().unwrap(), "Copy to 2 games");
