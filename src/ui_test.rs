@@ -591,6 +591,14 @@ fn app_id() {
     let reg = root.join("steamapps/compatdata/1145360/pfx/user.reg");
     let clean = "WINE REGISTRY Version 2\n\n[Environment] 1\n\"TEMP\"=\"C:\\\\Temp\"\n\n[Software\\\\Hades] 1\n\"Level\"=\"9\"\n";
     std::fs::write(&reg, clean).unwrap();
+    // SLSsteam's config, with an unrelated Spacewar mapping and other settings.
+    let config_root = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").expect("sandbox config"));
+    assert!(!config_root.starts_with(glib::home_dir()));
+    let slsteam_cfg = config_root.join("SLSsteam/config.yaml");
+    std::fs::create_dir_all(slsteam_cfg.parent().unwrap()).unwrap();
+    let slsteam_clean = "FakeAppIds:\n  570: 480\n\nLogLevel: 2\n";
+    std::fs::write(&slsteam_cfg, slsteam_clean).unwrap();
+    let fake = |id: u32| crate::slsteam::read(id);
     let gtk_app = adw::Application::builder()
         .application_id("io.github.zinad.Test6").flags(gio::ApplicationFlags::NON_UNIQUE).build();
     gtk_app.connect_startup(|_| crate::themes::start());
@@ -614,6 +622,8 @@ fn app_id() {
     tile.switch.set_active(true);
     spin(500);
     assert_eq!(set(), Some(480));
+    assert_eq!(fake(1145360), Some(480));
+    assert_eq!(fake(570), Some(480));
     assert_eq!(stored(&app), options);
     assert_eq!(app.count_on(&app.games.borrow()[app.sel.get()].clone()), on_before + 1);
     assert!(app.pending.borrow().is_empty() && app.status.get() == Status::Closed);
@@ -629,6 +639,7 @@ fn app_id() {
     tile.entry.emit_activate();
     spin(400);
     assert_eq!(set(), Some(620));
+    assert_eq!(fake(1145360), Some(620));
 
     // It is remembered per game, and other games start from 480.
     pick_game(&app, "Risk of Rain 2");
@@ -643,14 +654,19 @@ fn app_id() {
     ui.play.emit_clicked();
     spin(500);
     assert_eq!(set(), Some(730));
+    assert_eq!(fake(1145360), Some(730));
     assert_eq!(*app.started.borrow(), [1145360]);
 
-    // Off: the registry is as it was.
+    // Off: the registry is as it was, and SLSsteam keeps everything else.
     tile.switch.set_active(false);
     spin(500);
     assert_eq!(std::fs::read_to_string(&reg).unwrap(), clean);
+    assert_eq!(fake(1145360), None);
+    assert_eq!(fake(570), Some(480));
+    let sls = std::fs::read_to_string(&slsteam_cfg).unwrap();
+    assert!(sls.contains("LogLevel: 2") && sls.contains("570: 480"), "{sls}");
 
-    // A native game gets it in its launch options, and only there.
+    // A native game gets it in its launch options, and in SLSsteam too.
     pick_game(&app, "Project Zomboid");
     app.edited("MANGOHUD=1 gamemoderun %command%".into(), 0);
     spin(300);
@@ -658,15 +674,18 @@ fn app_id() {
     tile.switch.set_active(true);
     spin(500);
     assert_eq!(stored(&app), "MANGOHUD=1 SteamAppId=480 gamemoderun %command%");
+    assert_eq!(fake(108600), Some(480));
     assert!(tile.switch.is_active() && app.app_ids.borrow().is_empty());
     tile.entry.set_text("620");
     tile.entry.emit_activate();
     spin(400);
     assert_eq!(stored(&app), "MANGOHUD=1 SteamAppId=620 gamemoderun %command%");
+    assert_eq!(fake(108600), Some(620));
     shot(&app, "a5-native");
     tile.switch.set_active(false);
     spin(400);
     assert_eq!(stored(&app), "MANGOHUD=1 gamemoderun %command%");
+    assert_eq!(fake(108600), None);
 
     // Typed by hand for a Proton game: shown, and gone when turned off.
     pick_game(&app, "Hades");
@@ -677,6 +696,7 @@ fn app_id() {
     spin(400);
     assert_eq!(stored(&app), options);
     assert_eq!(std::fs::read_to_string(&reg).unwrap(), clean);
+    assert_eq!(fake(1145360), None);
 
     // One that Proton has not run yet.
     pick_game(&app, "Cuphead");
@@ -692,6 +712,7 @@ fn app_id() {
     shot(&app, "a4-ar");
     app.window.close();
     assert_eq!(set(), Some(480));
+    assert_eq!(fake(1145360), Some(480));
 }
 
 #[test]

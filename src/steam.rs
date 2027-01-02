@@ -1,6 +1,6 @@
 //! Finding Steam, its installed games, and saving launch options.
 
-use crate::{appid, fix, live, saves, vdf};
+use crate::{appid, fix, live, saves, slsteam, vdf};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,11 +35,16 @@ pub struct Changes {
     pub tools: BTreeMap<u32, String>,
     /// The App ID to use instead of the game's own, or None to go back.
     pub app_ids: BTreeMap<u32, Option<u32>>,
+    /// The same, for SLSsteam's `FakeAppIds` map in its config.yaml.
+    pub fake_app_ids: BTreeMap<u32, Option<u32>>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.options.is_empty() && self.tools.is_empty() && self.app_ids.is_empty()
+        self.options.is_empty()
+            && self.tools.is_empty()
+            && self.app_ids.is_empty()
+            && self.fake_app_ids.is_empty()
     }
 
     /// Drop everything that `sent` has stored, unless it changed again since.
@@ -52,6 +57,7 @@ impl Changes {
     /// App IDs are stored even while Steam can't take the rest.
     pub fn forget_app_ids(&mut self, sent: &Changes) {
         self.app_ids.retain(|id, v| sent.app_ids.get(id) != Some(v));
+        self.fake_app_ids.retain(|id, v| sent.fake_app_ids.get(id) != Some(v));
     }
 }
 
@@ -215,6 +221,7 @@ impl Steam {
             return Ok(Saved::File);
         }
         self.write_app_ids(&changes.app_ids)?;
+        self.write_fake_app_ids(&changes.fake_app_ids)?;
         if changes.options.is_empty() && changes.tools.is_empty() {
             return Ok(Saved::Game);
         }
@@ -243,6 +250,7 @@ impl Steam {
 
     fn write(&self, changes: &Changes) -> Result<(), String> {
         self.write_app_ids(&changes.app_ids)?;
+        self.write_fake_app_ids(&changes.fake_app_ids)?;
         self.place_fix(&changes.options)?;
         self.protect(&changes.tools)?;
         if !changes.tools.is_empty() {
@@ -279,9 +287,25 @@ impl Steam {
         Ok(())
     }
 
+    fn write_fake_app_ids(&self, app_ids: &BTreeMap<u32, Option<u32>>) -> Result<(), String> {
+        for (id, want) in app_ids {
+            match want {
+                Some(fake) => slsteam::set(*id, *fake)?,
+                None => slsteam::unset(*id)?,
+            }
+        }
+        Ok(())
+    }
+
     /// The games that use another App ID than their own.
     pub fn app_ids(&self, ids: &[u32]) -> HashMap<u32, u32> {
         ids.iter().filter_map(|id| Some((*id, appid::read(&self.prefix(*id)?)?))).collect()
+    }
+
+    /// The games whose fake App ID is set in SLSsteam's config.
+    pub fn fake_app_ids(&self, ids: &[u32]) -> HashMap<u32, u32> {
+        let map = slsteam::all();
+        ids.iter().filter_map(|id| Some((*id, *map.get(id)?))).collect()
     }
 
     /// Whether the game has been started with Proton, so its App ID can change.

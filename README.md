@@ -133,6 +133,10 @@ brings back the game's own ID.
   and start a new game once first so Proton makes its folder.
 - **Native Linux games** have no such place, so the switch adds `SteamAppId=480` to their launch options
   and takes it out again.
+- **SLSsteam**: if SLSsteam is installed, the game is also added to its `FakeAppIds` map in
+  `~/.config/SLSsteam/config.yaml` (and taken out again when turned off). That makes Steam itself
+  treat the game as Spacewar for ownership checks, presence, matchmaking and tickets. The rest of the
+  file is left untouched.
 - Achievements of the real game don't count while it is on.
 
 ## Credits

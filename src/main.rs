@@ -6,6 +6,7 @@ mod live;
 mod options;
 mod protondb;
 mod saves;
+mod slsteam;
 mod steam;
 mod themes;
 mod tiles;

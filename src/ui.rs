@@ -146,6 +146,8 @@ pub struct App {
     no_fix: Cell<Option<u32>>,
     /// Games that use another App ID than their own.
     app_ids: RefCell<HashMap<u32, u32>>,
+    /// The same games, as set in SLSsteam's FakeAppIds map.
+    fake_ids: RefCell<HashMap<u32, u32>>,
     /// The last copy to other games, until it is saved.
     copied: RefCell<Vec<Copied>>,
     /// Ratings seen since the app opened.
@@ -390,6 +392,7 @@ impl App {
             scripts: Default::default(),
             no_fix: Default::default(),
             app_ids: Default::default(),
+            fake_ids: Default::default(),
             copied: Default::default(),
             ratings: Default::default(),
             play_next: Default::default(),
@@ -1536,6 +1539,18 @@ impl App {
             };
             self.pending.borrow_mut().app_ids.insert(g.id, id);
         }
+        // SLSsteam makes Steam itself use the other ID (Spacewar simulation).
+        // Without its config the game-side ID above still works as before.
+        if crate::slsteam::available() {
+            let current = self.fake_ids.borrow().get(&g.id).copied();
+            if current != id {
+                match id {
+                    Some(id) => self.fake_ids.borrow_mut().insert(g.id, id),
+                    None => self.fake_ids.borrow_mut().remove(&g.id),
+                };
+                self.pending.borrow_mut().fake_app_ids.insert(g.id, id);
+            }
+        }
         if appid::in_options(&g.options) != appid::in_options(&options) {
             self.edited(options, delay);
         } else {
@@ -1549,6 +1564,7 @@ impl App {
     fn app_id_of(&self, g: &Game) -> Option<u32> {
         let kept = self.app_ids.borrow().get(&g.id).copied().filter(|_| g.tool.is_some());
         kept.or_else(|| appid::in_options(&g.options))
+            .or_else(|| self.fake_ids.borrow().get(&g.id).copied())
     }
 
     fn value_picked(self: &Rc<Self>, index: usize) {
@@ -2148,12 +2164,15 @@ impl App {
                     app.ui().saved.set_text(app.t("Not saved", "لم يُحفظ"));
                     app.toast(&format!("{} {e}", app.t("Couldn't save:", "تعذّر الحفظ:")));
                     let fix = changes.options.values().any(|o| crate::fix::is_on(o));
-                    if fix || !changes.tools.is_empty() || !changes.app_ids.is_empty() {
+                    if fix || !changes.tools.is_empty() || !changes.app_ids.is_empty()
+                        || !changes.fake_app_ids.is_empty()
+                    {
                         // Show what is really set, not what failed.
                         let mut pending = app.pending.borrow_mut();
                         pending.tools.clear();
                         pending.app_ids.clear();
-                        if fix {
+                        pending.fake_app_ids.clear();
+                        if fix || !changes.fake_app_ids.is_empty() {
                             pending.options.clear();
                         }
                         drop(pending);
@@ -2179,14 +2198,17 @@ impl App {
                     (None, true) => Status::Busy,
                     (None, false) => Status::Closed,
                 };
-                (live, steam.games(), steam.app_ids(&ids), status)
+                (live, steam.games(), steam.app_ids(&ids), steam.fake_app_ids(&ids), status)
             },
-            move |(live, disk, app_ids, status)| {
+            move |(live, disk, app_ids, fake_ids, status)| {
                 app.show_status(status);
                 if !app.pending.borrow().is_empty() || app.saving.get() {
                     return;
                 }
                 let mut changed = app.app_ids.replace(app_ids.clone()) != app_ids;
+                if app.fake_ids.replace(fake_ids.clone()) != fake_ids {
+                    changed = true;
+                }
                 for g in app.games.borrow_mut().iter_mut() {
                     let (options, tool) = if let Some(d) = live.as_ref().and_then(|l| l.get(&g.id)) {
                         let tool = (!is_native_tool(&d.tool)).then(|| d.tool.clone());
