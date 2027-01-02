@@ -86,6 +86,27 @@ store show as Native, like on the site. Zinad asks ProtonDB and the Steam store 
 are looking at, sends nothing but its public Steam number, and remembers the answer for three days.
 This needs `curl`.
 
+## Online Fix
+
+![Online Fix installed in Cuphead](docs/onlinefix.webp)
+
+> [!CAUTION]
+> **Don't use it in any game with anti-cheat.**
+> Online Fix files come from [online-fix.me](https://online-fix.me), a third-party site.
+
+For Proton games, the button with the blue gear icon next to the ProtonDB rating looks for the game's
+multiplayer fix on online-fix.me by its exact title. If there is none, it reads **Online Fix
+unavailable**. Otherwise, pressing it downloads the game's `Fix Repair` archive (password
+`online-fix.me`), checks the archive for unsafe paths and links, backs up any game files it replaces,
+copies the fix into the game's folder, and adds `WINEDLLOVERRIDES="winmm=n,b"` to the launch options
+while keeping your other options and overrides. The fix is ready to play straight away.
+
+Pressing it again puts back the game files it replaced unless you changed them, removes the files it
+added (including `OnlineFix.ini`, which the fix edits while running), and takes out that `winmm`
+entry. Files you changed yourself are not overwritten, and the game must be closed while changing it.
+Zinad refuses archives with unsafe paths or links, and backs out cleanly if installing fails. This
+needs `curl` and `7z`.
+
 ## Changing the Proton version
 
 Lists the Proton builds installed on this PC and sets one per game, the same way Steam's own
@@ -154,5 +175,6 @@ Add one entry to `OPTIONS` in `src/options.rs`.
     tests/ui.sh copy_options         # copying options between games, and undo
     tests/ui.sh fix_so               # copying and removing, with a stand-in file
     tests/ui.sh app_id               # another App ID, on a made-up registry
+    tests/ui.sh online_fix           # installing and removing an Online Fix, on a local archive
     tests/ui.sh themes               # every theme, and the list to pick from
     tests/ui.sh proton_change        # version picker, backups and restore, on made-up saves

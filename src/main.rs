@@ -3,6 +3,7 @@ mod backdrop;
 mod fix;
 mod launch;
 mod live;
+mod onlinefix;
 mod options;
 mod protondb;
 mod saves;

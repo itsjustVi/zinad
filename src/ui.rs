@@ -1,6 +1,7 @@
 use crate::appid;
 use crate::backdrop::{self, Art, Backdrop, load_image};
 use crate::launch::Line;
+use crate::onlinefix::{self, Fix};
 use crate::options::{Cat, Gpu, Kind, OPTIONS, Opt, Plat, fold};
 use crate::protondb::{self, Rating};
 use crate::saves;
@@ -10,7 +11,7 @@ use crate::tiles::Tiles;
 use adw::prelude::*;
 use gtk::{Align, gdk, gio, glib};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -34,6 +35,22 @@ enum Status {
     Live,
     Closed,
     Busy,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum OnlineStatus {
+    Hidden,
+    Loading,
+    Available,
+    Unavailable,
+    Installed,
+    Busy,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum OnlineBusy {
+    Installing,
+    Removing,
 }
 
 struct Row {
@@ -101,6 +118,8 @@ struct Ui {
     badge: gtk::Label,
     play: gtk::Button,
     rating: gtk::Button,
+    online: gtk::Button,
+    online_label: gtk::Label,
     gem: gtk::Box,
     rating_text: gtk::Label,
     proton: gtk::Box,
@@ -152,6 +171,10 @@ pub struct App {
     copied: RefCell<Vec<Copied>>,
     /// Ratings seen since the app opened.
     ratings: RefCell<HashMap<u32, Rating>>,
+    /// Online Fix lookups seen since the app opened.
+    online_fixes: RefCell<HashMap<u32, Option<Fix>>>,
+    online_pending: RefCell<HashSet<u32>>,
+    online_busy: Cell<Option<(u32, OnlineBusy)>>,
     /// The game to start once its options are stored.
     play_next: Cell<Option<u32>>,
     #[cfg(test)]
@@ -395,6 +418,9 @@ impl App {
             fake_ids: Default::default(),
             copied: Default::default(),
             ratings: Default::default(),
+            online_fixes: Default::default(),
+            online_pending: Default::default(),
+            online_busy: Cell::new(None),
             play_next: Default::default(),
             #[cfg(test)]
             started: Default::default(),
@@ -616,9 +642,28 @@ impl App {
             move |_| app.open_protondb()
         });
 
+        // Online Fix
+        let online_label = gtk::Label::new(None);
+        let online_face = gtk::Box::builder().spacing(7).build();
+        if let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_static(
+            include_bytes!("../data/online-fix.png"),
+        )) {
+            let icon = gtk::Image::from_paintable(Some(&texture));
+            icon.set_pixel_size(17);
+            online_face.append(&icon);
+        }
+        online_face.append(&online_label);
+        let online = gtk::Button::builder()
+            .child(&online_face).css_classes(["online"]).valign(Align::Center).visible(false).build();
+        online.connect_clicked({
+            let app = self.clone();
+            move |_| app.online_fix_clicked()
+        });
+
         let actions = adw::WrapBox::builder().child_spacing(8).line_spacing(8).build();
         actions.append(&play);
         actions.append(&rating);
+        actions.append(&online);
         actions.append(&proton_drop);
         actions.append(&proton_buttons);
 
@@ -819,7 +864,7 @@ impl App {
 
         *self.ui.borrow_mut() = Some(Rc::new(Ui {
             games: games.clone(), game_info, game_names, dot, status, banner, toasts: toasts.clone(),
-            mark, page, list, logo, logo_box, title, badge, play, rating, gem, rating_text, proton, proton_drop, proton_model, proton_about,
+            mark, page, list, logo, logo_box, title, badge, play, rating, online, online_label, gem, rating_text, proton, proton_drop, proton_model, proton_about,
             proton_restore, proton_clear, line: command, entry, edit, copy_to, saved, fix, search, chips, rows, app_id,
             sections, empty, scroll,
         }));
@@ -1082,6 +1127,7 @@ impl App {
         ui.scroll.vadjustment().set_value(0.0);
         enter(&ui.page);
         self.check_fix();
+        self.update_online_display();
     }
 
     fn show_rating(&self, r: Option<Rating>) {
@@ -1133,6 +1179,185 @@ impl App {
         gtk::UriLauncher::new(&protondb::page(id)).launch(Some(&self.window), gio::Cancellable::NONE, move |r| {
             if r.is_err() {
                 app.toast(app.t("Couldn't open your browser.", "تعذّر فتح المتصفح."));
+            }
+        });
+    }
+
+    /// Show the Online Fix button for the selected game.
+    fn show_online(&self, status: OnlineStatus) {
+        let ui = self.ui();
+        let label = match status {
+            OnlineStatus::Hidden => "",
+            OnlineStatus::Loading => self.t("Checking Online Fix…", "جارٍ البحث عن إصلاح الأونلاين…"),
+            OnlineStatus::Available => self.t("Install Online Fix", "تثبيت إصلاح الأونلاين"),
+            OnlineStatus::Unavailable => self.t("Online Fix unavailable", "إصلاح الأونلاين غير متوفر"),
+            OnlineStatus::Installed => self.t("Remove Online Fix", "إزالة إصلاح الأونلاين"),
+            OnlineStatus::Busy => match self.online_busy.get().map(|(_, b)| b) {
+                Some(OnlineBusy::Installing) => self.t("Installing Online Fix…", "جارٍ تثبيت إصلاح الأونلاين…"),
+                Some(OnlineBusy::Removing) => self.t("Removing Online Fix…", "جارٍ إزالة إصلاح الأونلاين…"),
+                None => self.t("Please wait…", "يرجى الانتظار…"),
+            },
+        };
+        ui.online_label.set_label(label);
+        ui.online.update_property(&[gtk::accessible::Property::Label(label)]);
+        ui.online.set_visible(status != OnlineStatus::Hidden);
+        ui.online.set_sensitive(matches!(status, OnlineStatus::Available | OnlineStatus::Installed));
+        if status == OnlineStatus::Installed {
+            ui.online.add_css_class("installed");
+        } else {
+            ui.online.remove_css_class("installed");
+        }
+        let tip = match status {
+            OnlineStatus::Hidden => "",
+            OnlineStatus::Loading => self.t("Checking online-fix.me…", "جارٍ البحث في online-fix.me…"),
+            OnlineStatus::Available => self.t(
+                "Download the multiplayer fix from online-fix.me. Adds WINEDLLOVERRIDES=\"winmm=n,b\" to the launch options.",
+                "تنزيل إصلاح اللعب الجماعي من online-fix.me. يضيف WINEDLLOVERRIDES=\"winmm=n,b\" إلى خيارات التشغيل.",
+            ),
+            OnlineStatus::Unavailable => self.t(
+                "online-fix.me has no fix for this game.",
+                "لا يوجد إصلاح لهذه اللعبة على online-fix.me.",
+            ),
+            OnlineStatus::Installed => self.t(
+                "Remove the Online Fix and its launch option, putting the game's files back.",
+                "إزالة إصلاح الأونلاين وخيار التشغيل الخاص به، وإعادة ملفات اللعبة.",
+            ),
+            OnlineStatus::Busy => self.t("Please wait…", "يرجى الانتظار…"),
+        };
+        ui.online.set_tooltip_text((status != OnlineStatus::Hidden).then_some(tip));
+    }
+
+    /// Bring the Online Fix button in line with the selected game.
+    fn update_online_display(self: &Rc<Self>) {
+        let Some(g) = self.games.borrow().get(self.sel.get()).cloned() else { return };
+        if g.tool.is_none() {
+            return self.show_online(OnlineStatus::Hidden);
+        }
+        if self.online_busy.get().is_some_and(|(id, _)| id == g.id) {
+            return self.show_online(OnlineStatus::Busy);
+        }
+        if onlinefix::installed(g.id) {
+            return self.show_online(OnlineStatus::Installed);
+        }
+        let known = self.online_fixes.borrow().get(&g.id).cloned();
+        match known {
+            Some(Some(_)) => self.show_online(OnlineStatus::Available),
+            Some(None) => self.show_online(OnlineStatus::Unavailable),
+            None => {
+                self.show_online(OnlineStatus::Loading);
+                self.start_online_lookup(g.id, g.name);
+            }
+        }
+    }
+
+    fn start_online_lookup(self: &Rc<Self>, id: u32, name: String) {
+        if !self.online_pending.borrow_mut().insert(id) {
+            return;
+        }
+        let app = self.clone();
+        // Only ask about a game someone stops at, not each one passed on the way.
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            let here = app.games.borrow().get(app.sel.get()).is_some_and(|g| g.id == id && g.tool.is_some());
+            if !here {
+                app.online_pending.borrow_mut().remove(&id);
+                return;
+            }
+            background(move || onlinefix::lookup(&name), move |result| {
+                app.online_pending.borrow_mut().remove(&id);
+                let fix = match result {
+                    Ok(fix) => fix,
+                    Err(e) => {
+                        eprintln!("zinad: Online Fix lookup failed: {e}");
+                        None
+                    }
+                };
+                app.online_fixes.borrow_mut().insert(id, fix);
+                if app.games.borrow().get(app.sel.get()).is_some_and(|g| g.id == id) {
+                    app.update_online_display();
+                }
+            });
+        });
+    }
+
+    fn online_fix_clicked(self: &Rc<Self>) {
+        let Some((id, proton, options)) = self.games.borrow().get(self.sel.get())
+            .map(|g| (g.id, g.tool.is_some(), g.options.clone()))
+        else {
+            return;
+        };
+        if !proton || self.online_busy.get().is_some() {
+            return;
+        }
+        if onlinefix::installed(id) {
+            return self.remove_online_fix(id);
+        }
+        let Some(fix) = self.online_fixes.borrow().get(&id).cloned().flatten() else { return };
+        if playing(id) {
+            return self.toast(self.t("Close the game first.", "أغلق اللعبة أولًا."));
+        }
+        let (_, winmm_added) = onlinefix::add_winmm(&options);
+        self.online_busy.set(Some((id, OnlineBusy::Installing)));
+        self.update_online_display();
+        let (app, steam) = (self.clone(), self.steam.clone());
+        background(move || steam.install_online_fix(id, &fix, winmm_added), move |result| {
+            app.online_busy.set(None);
+            match result {
+                Ok(()) => {
+                    let index = app.games.borrow().iter().position(|g| g.id == id);
+                    if let Some(index) = index {
+                        let current = app.games.borrow()[index].options.clone();
+                        let wanted = onlinefix::add_winmm(&current).0;
+                        if current != wanted {
+                            app.change(index, wanted, 0);
+                        }
+                    }
+                    if app.games.borrow().get(app.sel.get()).is_some_and(|g| g.id == id) {
+                        app.update_online_display();
+                    }
+                    app.toast(app.t("Online Fix installed.", "تم تثبيت إصلاح الأونلاين."));
+                }
+                Err(e) => {
+                    if app.games.borrow().get(app.sel.get()).is_some_and(|g| g.id == id) {
+                        app.update_online_display();
+                    }
+                    app.toast(&format!("{} {e}", app.t("Couldn't install Online Fix:", "تعذّر تثبيت إصلاح الأونلاين:")));
+                }
+            }
+        });
+    }
+
+    fn remove_online_fix(self: &Rc<Self>, id: u32) {
+        if playing(id) {
+            return self.toast(self.t("Close the game first.", "أغلق اللعبة أولًا."));
+        }
+        self.online_busy.set(Some((id, OnlineBusy::Removing)));
+        self.update_online_display();
+        let (app, steam) = (self.clone(), self.steam.clone());
+        background(move || steam.remove_online_fix(id), move |result| {
+            app.online_busy.set(None);
+            match result {
+                Ok(winmm_added) => {
+                    if winmm_added {
+                        let index = app.games.borrow().iter().position(|g| g.id == id);
+                        if let Some(index) = index {
+                            let current = app.games.borrow()[index].options.clone();
+                            let wanted = onlinefix::remove_winmm(&current);
+                            if current != wanted {
+                                app.change(index, wanted, 0);
+                            }
+                        }
+                    }
+                    if app.games.borrow().get(app.sel.get()).is_some_and(|g| g.id == id) {
+                        app.update_online_display();
+                    }
+                    app.toast(app.t("Online Fix removed.", "تمت إزالة إصلاح الأونلاين."));
+                }
+                Err(e) => {
+                    if app.games.borrow().get(app.sel.get()).is_some_and(|g| g.id == id) {
+                        app.update_online_display();
+                    }
+                    app.toast(&format!("{} {e}", app.t("Couldn't remove Online Fix:", "تعذّر إزالة إصلاح الأونلاين:")));
+                }
             }
         });
     }
@@ -2227,6 +2452,7 @@ impl App {
                     app.refresh();
                     app.show_rows();
                     app.check_fix();
+                    app.update_online_display();
                 }
             },
         );

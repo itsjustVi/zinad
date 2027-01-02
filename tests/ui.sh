@@ -1,6 +1,6 @@
 #!/bin/sh
 # Offscreen interface test against a throwaway copy of the Steam config.
-# Usage: tests/ui.sh <walkthrough|light_and_narrow|proton_change|fix_so|copy_options|app_id|themes> [folder for screenshots]
+# Usage: tests/ui.sh <walkthrough|light_and_narrow|proton_change|fix_so|copy_options|app_id|online_fix|themes> [folder for screenshots]
 set -eu
 cd "$(dirname "$0")/.."
 real=$(readlink -f "$HOME/.steam/steam")
@@ -38,6 +38,16 @@ mkdir -p "$box/cache/zinad/ratings"
 echo '{"tier":"gold","total":768}' > "$box/cache/zinad/ratings/1145360.json"
 echo '{"tier":"native","total":306}' > "$box/cache/zinad/ratings/108600.json"
 echo '{"tier":"platinum","total":1163}' > "$box/cache/zinad/ratings/632360.json"
+# Online Fix fixtures: a password-protected archive for one Proton game only.
+fixture="$box/onlinefix-fixture"
+mkdir -p "$fixture"
+if command -v 7z >/dev/null 2>&1; then
+  mkdir -p "$fixture/src/Nuts/Binaries/Win64"
+  printf 'fix\n' > "$fixture/src/Nuts/Binaries/Win64/OnlineFix.ini"
+  printf 'fix api\n' > "$fixture/src/steam_api64.dll"
+  (cd "$fixture/src" && 7z a -tzip -p'online-fix.me' "$fixture/Cuphead.rar" . >/dev/null)
+  rm -rf "$fixture/src"
+fi
 for id in 1145360 632360; do
   pfx="$apps/compatdata/$id/pfx"
   mkdir -p "$pfx/drive_c/users/steamuser/Saved Games"
@@ -47,6 +57,7 @@ for id in 1145360 632360; do
 done
 sleep 0.5
 [ -z "${2:-}" ] || export ZINAD_SHOTS="$2"
-ZINAD_STEAM_ROOT="$box/steam" XDG_CONFIG_HOME="$box/config" XDG_DATA_HOME="$box/data" XDG_CACHE_HOME="$box/cache" GSK_RENDERER=cairo \
+ZINAD_STEAM_ROOT="$box/steam" XDG_CONFIG_HOME="$box/config" XDG_DATA_HOME="$box/data" XDG_CACHE_HOME="$box/cache" \
+ZINAD_ONLINE_FIX_FIXTURE="$fixture" GSK_RENDERER=cairo \
 GDK_BACKEND=broadway BROADWAY_DISPLAY=":$display" GSETTINGS_BACKEND=memory \
   timeout 60 cargo test --quiet "$1" -- --ignored --nocapture --test-threads=1

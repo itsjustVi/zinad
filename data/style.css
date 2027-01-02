@@ -138,3 +138,6 @@ switch > slider { background: white; box-shadow: 0 1px 4px alpha(black, .3); }
 .rating .gem.borked { background: #ff4d4d; box-shadow: 0 0 9px #ff4d4d; }
 .rating .gem.native { background: #5ddb8a; box-shadow: 0 0 9px #5ddb8a; }
 .rating image { opacity: .6; }
+.online { background: var(--veil); border-radius: 99px; padding: 5px 15px; font-weight: 600; box-shadow: none; transition: background-color 200ms; }
+.online:hover { background: var(--glass-up); }
+.online.installed { background: alpha(var(--accent-bg-color), .22); }

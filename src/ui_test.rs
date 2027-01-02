@@ -717,6 +717,103 @@ fn app_id() {
 
 #[test]
 #[ignore = "needs tests/ui.sh"]
+fn online_fix() {
+    let root = PathBuf::from(std::env::var_os("ZINAD_STEAM_ROOT").expect("never run against the real Steam"));
+    let data = PathBuf::from(std::env::var_os("XDG_DATA_HOME").expect("sandbox data"));
+    let config = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").expect("sandbox config"));
+    assert!(!data.starts_with(glib::home_dir()) && !root.starts_with(glib::home_dir()));
+    assert!(!config.starts_with(glib::home_dir()));
+    let fixture = PathBuf::from(std::env::var_os("ZINAD_ONLINE_FIX_FIXTURE").expect("sandbox fixture"));
+    assert!(!fixture.starts_with(glib::home_dir()));
+    let gtk_app = adw::Application::builder()
+        .application_id("io.github.zinad.Test8").flags(gio::ApplicationFlags::NON_UNIQUE).build();
+    gtk_app.connect_startup(|_| crate::themes::start());
+    gtk_app.register(gio::Cancellable::NONE).unwrap();
+    gtk::Settings::default().unwrap().set_gtk_enable_animations(false);
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceDark);
+    let app = App::start(&gtk_app, Steam::find().unwrap(), Lang::En);
+    spin(900);
+    let ui = app.ui();
+    let common = root.join("steamapps/common");
+
+    // A Linux game is never offered a Windows fix.
+    pick_game(&app, "Project Zomboid");
+    spin(500);
+    assert!(!ui.online.is_visible());
+
+    // A Proton game with no fix says so, and can't be clicked.
+    pick_game(&app, "Hades");
+    spin(800);
+    assert!(ui.online.is_visible());
+    assert_eq!(ui.online_label.text().as_str(), "Online Fix unavailable");
+    assert!(!ui.online.is_sensitive());
+    shot(&app, "o0-unavailable");
+
+    // A Proton game with a fix in the sandbox can install and remove it.
+    let game = common.join("Cuphead");
+    std::fs::create_dir_all(game.join("Nuts/Binaries/Win64")).unwrap();
+    std::fs::write(game.join("steam_api64.dll"), "original api").unwrap();
+    std::fs::write(game.join("keep.txt"), "keep").unwrap();
+    pick_game(&app, "Cuphead");
+    spin(800);
+    assert!(ui.online.is_visible());
+    assert_eq!(ui.online_label.text().as_str(), "Install Online Fix");
+    assert!(ui.online.is_sensitive());
+    let face = ui.online.child().unwrap().downcast::<gtk::Box>().unwrap();
+    assert!(face.first_child().is_some_and(|w| w.is::<gtk::Image>()));
+
+    let before = "MANGOHUD=1 WINEDLLOVERRIDES=\"winhttp=n,b\" gamemoderun %command% -novid";
+    app.edited(before.into(), 0);
+    spin(400);
+    let id = app.games.borrow()[app.sel.get()].id;
+    ui.online.emit_clicked();
+    spin(1500);
+    assert!(onlinefix::installed(id));
+    assert_eq!(ui.online_label.text().as_str(), "Remove Online Fix");
+    assert!(ui.online.has_css_class("installed"));
+    assert_eq!(stored(&app), "MANGOHUD=1 WINEDLLOVERRIDES=\"winhttp=n,b;winmm=n,b\" gamemoderun %command% -novid");
+    assert_eq!(std::fs::read_to_string(game.join("Nuts/Binaries/Win64/OnlineFix.ini")).unwrap(), "fix\n");
+    assert_eq!(std::fs::read_to_string(game.join("steam_api64.dll")).unwrap(), "fix api\n");
+    assert_eq!(std::fs::read_to_string(game.join("keep.txt")).unwrap(), "keep");
+    shot(&app, "o1-installed");
+
+    // The fix edits OnlineFix.ini while running; removing still takes it out,
+    // while the game file it replaced is restored.
+    std::fs::write(game.join("Nuts/Binaries/Win64/OnlineFix.ini"), "runtime change").unwrap();
+    ui.online.emit_clicked();
+    spin(1500);
+    assert!(!onlinefix::installed(id));
+    assert_eq!(ui.online_label.text().as_str(), "Install Online Fix");
+    assert!(!ui.online.has_css_class("installed"));
+    assert_eq!(stored(&app), before);
+    assert_eq!(std::fs::read_to_string(game.join("steam_api64.dll")).unwrap(), "original api");
+    assert!(!game.join("Nuts/Binaries/Win64/OnlineFix.ini").exists());
+    assert_eq!(std::fs::read_to_string(game.join("keep.txt")).unwrap(), "keep");
+
+    // Installing again does not duplicate an override the user already had.
+    app.edited("WINEDLLOVERRIDES=\"OnlineFix64,winmm,dnet=n,b\" %command%".into(), 0);
+    spin(400);
+    ui.online.emit_clicked();
+    spin(1500);
+    assert_eq!(stored(&app), "WINEDLLOVERRIDES=\"OnlineFix64,winmm,dnet=n,b\" %command%");
+    ui.online.emit_clicked();
+    spin(1500);
+    assert_eq!(stored(&app), "WINEDLLOVERRIDES=\"OnlineFix64,winmm,dnet=n,b\" %command%");
+
+    app.switch_language();
+    spin(400);
+    let ui = app.ui();
+    assert_eq!(ui.online_label.text().as_str(), "تثبيت إصلاح الأونلاين");
+    pick_game(&app, "Hades");
+    spin(500);
+    assert_eq!(ui.online_label.text().as_str(), "إصلاح الأونلاين غير متوفر");
+
+    // Without SLSsteam's config, Online Fix never makes one.
+    assert!(!config.join("SLSsteam/config.yaml").exists());
+}
+
+#[test]
+#[ignore = "needs tests/ui.sh"]
 fn themes() {
     assert!(std::env::var_os("ZINAD_STEAM_ROOT").is_some(), "never run against the real Steam");
     let gtk_app = adw::Application::builder()

@@ -1,6 +1,6 @@
 //! Finding Steam, its installed games, and saving launch options.
 
-use crate::{appid, fix, live, saves, slsteam, vdf};
+use crate::{appid, fix, live, onlinefix, saves, slsteam, vdf};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,6 +79,7 @@ fn is_tool(id: u32, name: &str) -> bool {
 }
 
 static SAVE: Mutex<()> = Mutex::new(());
+static ONLINE_FIX: Mutex<()> = Mutex::new(());
 
 impl Steam {
     pub fn find() -> Option<Steam> {
@@ -337,16 +338,45 @@ impl Steam {
         fix::is_in(&self.fix_dirs(id))
     }
 
-    /// `./fix.so` is looked up in the folder Steam starts the game in. That is
-    /// the game's main folder, or for some games one inside it.
-    fn fix_dirs(&self, id: u32) -> Vec<PathBuf> {
-        let Some(game) = self.libraries().iter().map(|l| l.join("steamapps")).find_map(|apps| {
+    /// The game's main folder, as named by its appmanifest.
+    pub fn game_dir(&self, id: u32) -> Option<PathBuf> {
+        self.libraries().iter().map(|l| l.join("steamapps")).find_map(|apps| {
             let text = fs::read_to_string(apps.join(format!("appmanifest_{id}.acf"))).ok()?;
             let name = vdf::value(&text, vdf::block(&text, &["AppState"])?, "installdir")?;
             let common = apps.join("common").canonicalize().ok()?;
             let dir = common.join(name).canonicalize().ok()?;
             (dir != common && dir.is_dir()).then_some(dir)
-        }) else {
+        })
+    }
+
+    /// Download and apply an Online Fix. The caller adds its launch option
+    /// once this succeeds.
+    pub fn install_online_fix(&self, id: u32, fix: &onlinefix::Fix, winmm_added: bool) -> Result<(), String> {
+        let _guard = ONLINE_FIX.lock().unwrap_or_else(|e| e.into_inner());
+        if playing(id) {
+            return Err("the game is running".into());
+        }
+        if !self.games().into_iter().any(|g| g.id == id && g.tool.is_some()) {
+            return Err("Online Fix is only for Proton games".into());
+        }
+        let root = self.game_dir(id).ok_or("the game's folder was not found")?;
+        onlinefix::install(id, &root, fix, winmm_added, || playing(id))
+    }
+
+    /// Remove an Online Fix and return whether Zinad had added `winmm`.
+    pub fn remove_online_fix(&self, id: u32) -> Result<bool, String> {
+        let _guard = ONLINE_FIX.lock().unwrap_or_else(|e| e.into_inner());
+        if playing(id) {
+            return Err("the game is running".into());
+        }
+        let root = self.game_dir(id).ok_or("the game's folder was not found")?;
+        onlinefix::remove(id, &root)
+    }
+
+    /// `./fix.so` is looked up in the folder Steam starts the game in. That is
+    /// the game's main folder, or for some games one inside it.
+    fn fix_dirs(&self, id: u32) -> Vec<PathBuf> {
+        let Some(game) = self.game_dir(id) else {
             return Vec::new();
         };
         let start = ["console-linux.txt", "console-linux.previous.txt"].iter().find_map(|f| {
